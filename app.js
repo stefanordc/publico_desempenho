@@ -1,0 +1,4098 @@
+import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
+const db=createClient('https://lxggztyjninjgqftybsm.supabase.co','sb_publishable_GRAtXExUZ1pT16zp6f9n6Q_4hWuteww');
+const $=s=>document.querySelector(s), content=$('#content'), fmt=(n,d=0)=>Number(n).toLocaleString('pt-BR',{minimumFractionDigits:d,maximumFractionDigits:d}), pct=n=>fmt(n,2)+'%', esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const coreTables=['campeonatos','clubes','estadios','jogos'];
+const extendedTables=['jogadores','jogo_jogadores','jogo_gols','estadio_clubes'];
+const tables=[...coreTables,...extendedTables];
+const FORMATIONS=['4-3-3','4-2-3-1','4-4-2','3-4-3','3-5-2','3-4-1-2','3-4-2-1','4-1-4-1','4-3-1-2','4-3-2-1','4-4-1-1','4-2-2-2','4-1-2-1-2','4-5-1','5-3-2','5-4-1'];
+const PLAYER_POSITIONS=['Goleiro','Lateral-Direito','Lateral-Esquerdo','Zagueiro','Volante','Meia','Atacante','Técnico'];
+function positionSelect(value=''){return `<label>Posição<select name="posicao" required><option value="">Selecione...</option>${PLAYER_POSITIONS.map(pos=>`<option value="${esc(pos)}" ${value===pos?'selected':''}>${esc(pos)}</option>`).join('')}</select></label>`}
+function shirtNumberField(value=''){return `<label>Número da camisa<input name="numero_camisa" type="number" min="1" max="999" step="1" value="${esc(value??'')}" placeholder="Ex.: 10"></label>`}
+function quickPasteMarkup({multi=false}={}){
+  if(multi){
+    return `<div class="quick-import"><label class="quick-import-label" for="quick-player-paste">Colar dados dos jogadores (um ou vários, um por linha)</label><textarea id="quick-player-paste" rows="3" data-quick-paste autocomplete="off" placeholder="Cole um ou vários jogadores (um por linha)&#10;Ex.: Milinković-Savić    Vanja Milinković-Savić    Goleiro    20/02/1997    Sérvia    15.000.000    32"></textarea><label class="quick-import-label" for="quick-player-photos-paste">Colar fotos dos jogadores (opcional · camisa, nome e URL, um por linha)</label><div class="quick-import-row quick-import-row-multi"><textarea id="quick-player-photos-paste" rows="3" data-quick-photos-paste autocomplete="off" placeholder="Opcional: cole a lista de fotos (aceita Camisa + Nome + URL ou Nome + Camisa + URL)&#10;Ex.: 1    Lukasz Skorupski    https://..."></textarea><button type="button" class="secondary" data-process-paste>Processar</button></div><div class="batch-progress" data-batch-progress hidden></div></div>`;
+  }
+  return `<div class="quick-import"><label class="quick-import-label" for="quick-player-paste">Colar linha de dados do jogador</label><div class="quick-import-row"><input id="quick-player-paste" type="text" data-quick-paste autocomplete="off" placeholder="Ex.: Mandas    Chrīstos Mandas    Goleiro    17/09/2001    Grécia    10.000.000    35"><button type="button" class="secondary" data-process-paste>Processar</button></div></div>`;
+}
+function splitPlayerPasteLines(raw){
+  return String(raw??'').replace(/\r\n?/g,'\n').split('\n').filter(line=>line.trim().length>0);
+}
+function normalizePlayerKey(s){
+  return normalizeText(s)
+    .replace(/ø/g,'o').replace(/đ/g,'d').replace(/ł/g,'l').replace(/ß/g,'ss').replace(/ı/g,'i').replace(/æ/g,'ae').replace(/œ/g,'oe')
+    .replace(/[^a-z0-9]+/g,' ')
+    .trim();
+}
+function hasTokenSequence(haystack,needle){
+  return Boolean(haystack&&needle&&` ${haystack} `.includes(` ${needle} `));
+}
+function sharesMeaningfulToken(a,b){
+  if(!a||!b)return false;
+  const setA=new Set(a.split(' ').filter(t=>t.length>=3));
+  return b.split(' ').some(t=>t.length>=3&&setA.has(t));
+}
+function parsePlayerPhotosPaste(raw){
+  const lines=splitPlayerPasteLines(raw);
+  const entries=[];
+  for(const line of lines){
+    const parts=line.includes('\t')
+      ? line.split('\t').map(s=>s.trim()).filter(Boolean)
+      : line.trim().split(/\s{2,}/).map(s=>s.trim()).filter(Boolean);
+    const urlIdx=parts.findIndex(p=>/^https?:\/\/\S+$/i.test(p));
+    if(urlIdx===-1)continue;
+    const url=parts[urlIdx];
+    const before=parts.slice(0,urlIdx);
+    let camisa='';
+    const nameParts=[];
+    for(const tok of before){
+      const parsedShirt=parsePasteShirtNumber(tok);
+      if(!camisa&&parsedShirt)camisa=parsedShirt;
+      else nameParts.push(tok);
+    }
+    const nome=nameParts.join(' ').trim();
+    const key=normalizePlayerKey(nome);
+    if(!key&&!camisa)continue;
+    entries.push({nome,camisa,url,key});
+  }
+  return entries;
+}
+function linkPhotosToQueue(q,entries){
+  if(!q?.items?.length||!entries?.length)return 0;
+  const used=new Set();
+  const pickOne=(cands,camisa)=>{
+    const avail=cands.filter(c=>!used.has(c));
+    if(avail.length===1)return avail[0];
+    if(avail.length>1&&camisa){
+      const byShirt=avail.filter(c=>c.camisa===camisa);
+      if(byShirt.length===1)return byShirt[0];
+    }
+    return null;
+  };
+  const assign=(item,entry)=>{
+    used.add(entry);
+    if(item.photoUrl!==entry.url){
+      item.photoUrl=entry.url;
+      item.photoData=undefined;
+      item.photoPromise=null;
+    }
+  };
+  let matched=0;
+  // Pass 1: correspondência exata pelo nome popular ou nome completo
+  for(const item of q.items){
+    const {nome_popular,nome_completo,numero_camisa}=item.parsed.values;
+    const pk=normalizePlayerKey(nome_popular);
+    const fk=normalizePlayerKey(nome_completo);
+    const exact=
+      (pk&&pickOne(entries.filter(e=>e.key===pk),numero_camisa))||
+      (fk&&pickOne(entries.filter(e=>e.key===fk),numero_camisa));
+    if(exact){assign(item,exact);matched++}
+  }
+  // Pass 2: correspondência por token no nome popular ou nome completo (respeitando camisa quando presente)
+  for(const item of q.items){
+    if(item.photoUrl)continue;
+    const {nome_popular,nome_completo,numero_camisa}=item.parsed.values;
+    const pk=normalizePlayerKey(nome_popular);
+    const fk=normalizePlayerKey(nome_completo);
+    const shirtOk=e=>!(numero_camisa&&e.camisa&&e.camisa!==numero_camisa);
+    let found=null;
+    if(pk.length>=3){
+      found=pickOne(entries.filter(e=>shirtOk(e)&&(hasTokenSequence(e.key,pk)||(e.key.length>=3&&hasTokenSequence(pk,e.key)))),numero_camisa);
+    }
+    if(!found&&fk){
+      const fullCands=entries.filter(e=>!used.has(e)&&shirtOk(e)&&e.key.length>=3&&(hasTokenSequence(fk,e.key)||hasTokenSequence(e.key,fk)));
+      if(numero_camisa){
+        const both=fullCands.filter(e=>e.camisa===numero_camisa);
+        if(both.length===1)found=both[0];
+      }
+      if(!found&&fullCands.length===1)found=fullCands[0];
+    }
+    if(found){assign(item,found);matched++}
+  }
+  // Pass 3: mesma camisa + ao menos um sobrenome/palavra em comum (ex.: abreviações)
+  for(const item of q.items){
+    if(item.photoUrl)continue;
+    const {nome_popular,nome_completo,numero_camisa}=item.parsed.values;
+    if(!numero_camisa)continue;
+    const pk=normalizePlayerKey(nome_popular);
+    const fk=normalizePlayerKey(nome_completo);
+    const sameShirt=entries.filter(e=>!used.has(e)&&e.camisa===numero_camisa&&(sharesMeaningfulToken(e.key,pk)||sharesMeaningfulToken(e.key,fk)));
+    if(sameShirt.length===1){assign(item,sameShirt[0]);matched++}
+  }
+  return matched;
+}
+async function imageBlobToWebp(blob){
+  const bitmap=await createImageBitmap(blob);
+  const canvas=document.createElement('canvas');
+  const scale=Math.min(1,720/Math.max(bitmap.width,bitmap.height));
+  canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+  canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+  canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);
+  bitmap.close();
+  return canvas.toDataURL('image/webp',.8);
+}
+function verifyImageUrlLoads(url){
+  return new Promise(resolve=>{
+    const im=new Image();
+    im.referrerPolicy='no-referrer';
+    const timer=setTimeout(()=>{im.onload=im.onerror=null;resolve(false)},8000);
+    im.onload=()=>{clearTimeout(timer);resolve(im.naturalWidth>0)};
+    im.onerror=()=>{clearTimeout(timer);resolve(false)};
+    im.src=url;
+  });
+}
+async function fetchPhotoAsImage(url){
+  if(!url||!/^https?:\/\/\S+$/i.test(url))return null;
+  try{
+    const res=await fetch(url,{mode:'cors'});
+    if(res.ok){
+      const blob=await res.blob();
+      if(blob.type.startsWith('image/')||blob.size>0)return await imageBlobToWebp(blob);
+    }
+  }catch{}
+  if(location.protocol!=='file:'){
+    try{
+      const res=await fetch(`/api/image-proxy?url=${encodeURIComponent(url)}`);
+      const ctype=(res.headers.get('content-type')||'').toLowerCase();
+      if(res.ok&&ctype.startsWith('image/')){
+        const blob=await res.blob();
+        return await imageBlobToWebp(blob);
+      }
+    }catch{}
+  }
+  try{
+    if(await verifyImageUrlLoads(url))return url;
+  }catch{}
+  return null;
+}
+function loadItemPhoto(item){
+  if(!item?.photoUrl)return Promise.resolve(null);
+  if(item.photoData!==undefined)return Promise.resolve(item.photoData);
+  if(!item.photoPromise){
+    item.photoPromise=fetchPhotoAsImage(item.photoUrl).then(val=>{
+      item.photoData=val;
+      return val;
+    }).catch(()=>{
+      item.photoData=null;
+      return null;
+    });
+  }
+  return item.photoPromise;
+}
+function prefetchQueuePhotos(q,startIdx=0,limit=8){
+  if(!q?.items?.length)return;
+  const n=q.items.length;
+  let started=0;
+  for(let step=0;step<n&&started<limit;step++){
+    const it=q.items[(startIdx+step)%n];
+    if(it&&it.status!=='saved'&&it.photoUrl&&it.photoData===undefined){
+      loadItemPhoto(it);
+      started++;
+    }
+  }
+}
+function hasNonLatinScript(text){
+  for(const ch of String(text??'')){
+    if(/\p{L}/u.test(ch)&&!/\p{Script=Latin}|\p{Script=Common}|\p{Script=Inherited}/u.test(ch))return true;
+  }
+  return false;
+}
+function isEmptyPasteToken(v){
+  const t=String(v??'').trim();
+  return !t||/^[-—–]+$/.test(t)||/^(n\/a|null|sem valor|desconhecid[oa])$/i.test(t);
+}
+function matchPlayerPosition(raw){
+  if(isEmptyPasteToken(raw))return '';
+  const norm=normalizeText(raw).replace(/[-_\s]+/g,' ');
+  return PLAYER_POSITIONS.find(p=>normalizeText(p).replace(/[-_\s]+/g,' ')===norm)||'';
+}
+function parsePasteDate(raw){
+  if(isEmptyPasteToken(raw))return '';
+  const s=String(raw).trim();
+  let y,m,d;
+  let match=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if(match){d=Number(match[1]);m=Number(match[2]);y=Number(match[3])}
+  else{
+    match=s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if(!match)return '';
+    y=Number(match[1]);m=Number(match[2]);d=Number(match[3]);
+  }
+  if(y<1900||y>2100||m<1||m>12||d<1||d>31)return '';
+  const dt=new Date(Date.UTC(y,m-1,d));
+  if(dt.getUTCFullYear()!==y||dt.getUTCMonth()!==m-1||dt.getUTCDate()!==d)return '';
+  return `${String(y).padStart(4,'0')}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+}
+function parsePasteMarketValue(raw){
+  if(isEmptyPasteToken(raw))return '';
+  const cleaned=String(raw).trim().replace(/€|eur/gi,'').trim();
+  if(!/^(?:\d{1,3}(?:\.\d{3})+|\d+)$/.test(cleaned))return '';
+  const digits=cleaned.replace(/\./g,'');
+  const n=Number(digits);
+  if(!Number.isInteger(n)||n<0||n>999999999999)return '';
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g,'.');
+}
+function parsePasteShirtNumber(raw){
+  if(isEmptyPasteToken(raw))return '';
+  const s=String(raw).trim().replace(/^#/,'');
+  if(!/^\d{1,3}$/.test(s))return '';
+  const n=Number(s);
+  return Number.isInteger(n)&&n>=1&&n<=999?String(n):'';
+}
+function parsePlayerPaste(raw){
+  const cleaned=String(raw??'').replace(/^[\r\n]+|[\r\n]+$/g,'');
+  let rawFields={nome_popular:'',nome_completo:'',posicao:'',data_nascimento:'',nacionalidade:'',valor_mercado:'',numero_camisa:''};
+  if(cleaned.includes('\t')){
+    const parts=cleaned.split('\t').map(s=>s.trim());
+    rawFields={
+      nome_popular:parts[0]??'',
+      nome_completo:parts[1]??'',
+      posicao:parts[2]??'',
+      data_nascimento:parts[3]??'',
+      nacionalidade:parts[4]??'',
+      valor_mercado:parts[5]??'',
+      numero_camisa:parts[6]??''
+    };
+  }else{
+    const parts=cleaned.trim()?cleaned.trim().split(/\s{2,}/).map(s=>s.trim()):[];
+    const dateIdx=parts.findIndex(p=>Boolean(parsePasteDate(p)));
+    if(parts.length===7){
+      rawFields={
+        nome_popular:parts[0],
+        nome_completo:parts[1],
+        posicao:parts[2],
+        data_nascimento:parts[3],
+        nacionalidade:parts[4],
+        valor_mercado:parts[5],
+        numero_camisa:parts[6]
+      };
+    }else if(dateIdx>=1){
+      rawFields.data_nascimento=parts[dateIdx];
+      if(dateIdx>=3){
+        rawFields.nome_popular=parts[0];
+        rawFields.nome_completo=parts[1];
+        rawFields.posicao=parts[2];
+      }else if(dateIdx===2){
+        rawFields.nome_popular=parts[0];
+        if(matchPlayerPosition(parts[1]))rawFields.posicao=parts[1];
+        else rawFields.nome_completo=parts[1];
+      }else{
+        rawFields.nome_popular=parts[0];
+      }
+      const after=parts.slice(dateIdx+1);
+      if(after.length){
+        let rest=after;
+        if(!parsePasteMarketValue(after[0])&&!parsePasteShirtNumber(after[0])){
+          rawFields.nacionalidade=after[0];
+          rest=after.slice(1);
+        }
+        if(rest.length>=2){
+          rawFields.valor_mercado=rest[0];
+          rawFields.numero_camisa=rest[1];
+        }else if(rest.length===1){
+          const tok=rest[0];
+          const looksMoney=/\.|€|eur/i.test(tok)||( /^\d+$/.test(tok)&&Number(tok)>=1000 );
+          if(looksMoney)rawFields.valor_mercado=tok;
+          else rawFields.numero_camisa=tok;
+        }
+      }
+    }else{
+      rawFields={
+        nome_popular:parts[0]??'',
+        nome_completo:parts[1]??'',
+        posicao:parts[2]??'',
+        data_nascimento:parts[3]??'',
+        nacionalidade:parts[4]??'',
+        valor_mercado:parts[5]??'',
+        numero_camisa:parts[6]??''
+      };
+    }
+  }
+  const values={
+    nome_popular:isEmptyPasteToken(rawFields.nome_popular)?'':rawFields.nome_popular.trim(),
+    nome_completo:isEmptyPasteToken(rawFields.nome_completo)?'':rawFields.nome_completo.trim(),
+    posicao:matchPlayerPosition(rawFields.posicao),
+    data_nascimento:parsePasteDate(rawFields.data_nascimento),
+    nacionalidade:isEmptyPasteToken(rawFields.nacionalidade)||/^\d[\d.]*$/.test(rawFields.nacionalidade.trim())?'':rawFields.nacionalidade.trim(),
+    valor_mercado:parsePasteMarketValue(rawFields.valor_mercado),
+    numero_camisa:parsePasteShirtNumber(rawFields.numero_camisa)
+  };
+  const missing=Object.entries(values).filter(([,v])=>!v).map(([k])=>k);
+  const rawPosicao=isEmptyPasteToken(rawFields.posicao)?'':rawFields.posicao.trim();
+  return {values,missing,rawPosicao};
+}
+const PLAYER_PASTE_FIELDS=['nome_popular','nome_completo','posicao','data_nascimento','nacionalidade','valor_mercado','numero_camisa'];
+let playerQueue=null;
+let playerQueueSavedPrefix='';
+function findDuplicatePlayerInClub({nome_completo,data_nascimento,clube_id},excludeId=null){
+  const fullName=normalizeText(nome_completo).replace(/\s+/g,' ');
+  const dob=String(data_nascimento??'').trim();
+  if(!clube_id||!fullName||!dob)return null;
+  return data.jogadores.find(p=>
+    p.id!==excludeId&&
+    p.clube_id===clube_id&&
+    normalizeText(p.nome_completo).replace(/\s+/g,' ')===fullName&&
+    String(p.data_nascimento??'').trim()===dob
+  )||null;
+}
+function findNextUnsavedIndex(q,fromIndex){
+  if(!q?.items?.length)return -1;
+  const n=q.items.length;
+  for(const wanted of ['pending','error','skipped']){
+    for(let step=1;step<=n;step++){
+      const i=(fromIndex+step)%n;
+      if(q.items[i].status===wanted)return i;
+    }
+  }
+  return -1;
+}
+function findPrevUnsavedIndex(q,fromIndex){
+  if(!q?.items?.length)return -1;
+  const n=q.items.length;
+  for(let step=1;step<n;step++){
+    const i=(fromIndex-step+n)%n;
+    if(q.items[i].status!=='saved')return i;
+  }
+  return -1;
+}
+function renderBatchProgress(container,q,{onJump,onPrev,onSkip,onClear}){
+  if(!container)return;
+  if(!q?.items?.length){container.hidden=true;container.innerHTML='';return}
+  container.hidden=false;
+  const total=q.items.length;
+  const current=q.index+1;
+  const saved=q.items.filter(it=>it.status==='saved').length;
+  const errored=q.items.filter(it=>it.status==='error').length;
+  const skipped=q.items.filter(it=>it.status==='skipped').length;
+  const unsaved=total-saved;
+  const percent=Math.round((saved/total)*100);
+  const currentItem=q.items[q.index];
+  const currentName=currentItem?.parsed?.values?.nome_popular||currentItem?.parsed?.values?.nome_completo||`Linha ${current}`;
+  const statusLabels={saved:'salvo',skipped:'pulado',pending:'pendente',error:'erro ao salvar'};
+  let barHtml='';
+  if(total<=60){
+    barHtml=`<div class="batch-bar batch-bar-segmented" role="progressbar" aria-label="Progresso de preenchimento dos jogadores" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${current}" aria-valuetext="Jogador ${current} de ${total} — ${esc(currentName)}">${q.items.map((it,i)=>{
+      const isCurrent=i===q.index;
+      const cls=isCurrent?'is-current':it.status==='saved'?'is-saved':it.status==='error'?'is-error':it.status==='skipped'?'is-skipped':'is-pending';
+      const label=it.parsed.values.nome_popular||it.parsed.values.nome_completo||`Linha ${i+1}`;
+      const stateText=isCurrent?'atual':statusLabels[it.status];
+      return `<button type="button" class="batch-seg ${cls}" data-batch-jump="${i}" title="${i+1} de ${total} · ${esc(label)} (${stateText})" aria-label="Jogador ${i+1} de ${total}: ${esc(label)} (${stateText})" ${it.status==='saved'?'disabled':''}></button>`;
+    }).join('')}</div>`;
+  }else{
+    const savedPct=(saved/total)*100;
+    const posPct=((current)/total)*100;
+    barHtml=`<div class="batch-bar batch-bar-continuous" role="progressbar" aria-label="Progresso de preenchimento dos jogadores" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${current}" aria-valuetext="Jogador ${current} de ${total} — ${esc(currentName)}"><div class="batch-fill-current" style="width:${posPct.toFixed(2)}%"></div><div class="batch-fill-saved" style="width:${savedPct.toFixed(2)}%"></div></div>`;
+  }
+  const summaryParts=[`${saved} ${saved===1?'salvo':'salvos'}`];
+  if(errored)summaryParts.push(`${errored} com erro`);
+  if(skipped)summaryParts.push(`${skipped} ${skipped===1?'pulado':'pulados'}`);
+  summaryParts.push(`${percent}%`);
+  container.innerHTML=`<div class="batch-head"><div class="batch-title"><span class="batch-counter">${current} de ${total}</span><span class="batch-player">${esc(currentName)}</span></div><div class="batch-summary">${summaryParts.join(' · ')}</div></div>${barHtml}<div class="batch-actions"><span class="batch-hint">${total<=60?'Verde: salvo · destaque: atual · clique em uma barra para ir ao jogador':'Avança automaticamente ao salvar cada jogador'}</span><div class="batch-btns">${unsaved>1?'<button type="button" class="secondary" data-batch-prev>Anterior</button><button type="button" class="secondary" data-batch-skip>Pular</button>':''}<button type="button" class="secondary" data-batch-clear>Encerrar fila</button></div></div>`;
+  container.querySelectorAll('[data-batch-jump]').forEach(b=>b.onclick=()=>{
+    const idx=Number(b.dataset.batchJump);
+    if(Number.isInteger(idx)&&idx>=0&&idx<total&&q.items[idx].status!=='saved'&&idx!==q.index)onJump(idx);
+  });
+  container.querySelector('[data-batch-prev]')?.addEventListener('click',onPrev);
+  container.querySelector('[data-batch-skip]')?.addEventListener('click',onSkip);
+  container.querySelector('[data-batch-clear]')?.addEventListener('click',onClear);
+}
+async function copyText(text){
+  if(!text)return false;
+  try{
+    if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text);return true}
+  }catch{}
+  try{
+    const ta=document.createElement('textarea');
+    ta.value=text;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.opacity='0';
+    document.body.append(ta);ta.select();
+    const ok=document.execCommand('copy');
+    ta.remove();
+    return ok;
+  }catch{return false}
+}
+function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedPos=()=>'',message=notify,onClearImage=()=>{},onSetImage=()=>{},onLoadingImage=()=>{},onFailedPhoto=()=>{},hasImage=()=>false,onAutoSave=null}={}){
+  const pasteInput=form.querySelector('[data-quick-paste]');
+  const photosInput=form.querySelector('[data-quick-photos-paste]');
+  const btn=form.querySelector('[data-process-paste]');
+  const progressEl=form.querySelector('[data-batch-progress]');
+  if(!pasteInput||!btn)return null;
+  let applyGen=0, photoGen=0;
+  const cancelAutoPhoto=()=>{photoGen++};
+  for(const key of PLAYER_PASTE_FIELDS){
+    const el=form.elements.namedItem(key);
+    if(!el)continue;
+    const clearErr=()=>el.classList.remove('field-missing');
+    el.addEventListener('input',clearErr);
+    el.addEventListener('change',clearErr);
+  }
+  const posEl=form.elements.namedItem('posicao');
+  if(posEl){
+    posEl.addEventListener('change',()=>{
+      if(form._waitPosToPhoto&&posEl.value){
+        form._waitPosToPhoto=false;
+        posEl.classList.remove('field-missing');
+        const fullNameEl=form.elements.namedItem('nome_completo');
+        const nextEl=hasNonLatinScript(fullNameEl?.value)
+          ? fullNameEl
+          : (hasImage()?form.querySelector('button[type="submit"]'):form.querySelector('.paste'));
+        nextEl?.focus();
+        setTimeout(()=>{if(document.activeElement===posEl)nextEl?.focus()},0);
+      }
+    });
+  }
+  const applyParsed=async(parsed,{prefix='',queueInfo=null,item=null,photoSummary='',autoSave=false}={})=>{
+    const gen=++applyGen;
+    const curPhotoGen=++photoGen;
+    const queueRef=multi?playerQueue:null;
+    const {values,missing,rawPosicao}=parsed;
+    const missingSet=new Set(missing);
+    let hasMissing=false;
+    for(const key of PLAYER_PASTE_FIELDS){
+      const el=form.elements.namedItem(key);
+      if(!el)continue;
+      if(key==='posicao'&&isPosPinned()){el.classList.remove('field-missing');continue}
+      el.value=values[key];
+      if(key==='valor_mercado')el.setCustomValidity('');
+      const isMissing=missingSet.has(key);
+      el.classList.toggle('field-missing',isMissing);
+      if(isMissing)hasMissing=true;
+    }
+    const foreignFullName=hasNonLatinScript(values.nome_completo);
+    const foreignPopularName=hasNonLatinScript(values.nome_popular);
+    if(foreignFullName)form.elements.namedItem('nome_completo')?.classList.add('field-missing');
+    if(foreignPopularName)form.elements.namedItem('nome_popular')?.classList.add('field-missing');
+
+    const evaluateItem=({hasPhoto,photoFailed=false,photoLoading=false})=>{
+      const currentClubId=form.elements.namedItem('clube_id')?.value||'';
+      const hasClub=Boolean(currentClubId&&get('clubes',currentClubId));
+      const currentPos=isPosPinned()?(getPinnedPos()||posEl?.value||''):(posEl?.value||'');
+      const dup=hasClub?findDuplicatePlayerInClub({nome_completo:values.nome_completo,data_nascimento:values.data_nascimento,clube_id:currentClubId}):null;
+      const missingName=!values.nome_popular;
+      const needsPosition=!currentPos||!PLAYER_POSITIONS.includes(currentPos);
+      const valorDigits=String(values.valor_mercado??'').replace(/\./g,'');
+      const valorNum=valorDigits===''?null:Number(valorDigits);
+      const invalidValor=valorNum!==null&&(!Number.isInteger(valorNum)||valorNum<0);
+      const shirtRaw=String(values.numero_camisa??'').trim();
+      const shirtNum=shirtRaw===''?null:Number(shirtRaw);
+      const invalidShirt=shirtNum!==null&&(!Number.isInteger(shirtNum)||shirtNum<1||shirtNum>999);
+      const reasons=[];
+      if(dup)reasons.push('dup');
+      if(!hasClub)reasons.push('no_club');
+      if(missingName)reasons.push('no_name');
+      if(needsPosition)reasons.push('no_position');
+      if(foreignFullName||foreignPopularName)reasons.push('foreign_name');
+      if(!hasPhoto&&!photoLoading)reasons.push(photoFailed?'photo_failed':'no_photo');
+      if(invalidValor)reasons.push('invalid_value');
+      if(invalidShirt)reasons.push('invalid_shirt');
+      return {reasons,dup,hasClub,currentClubId,currentPos,needsPosition,foreignFullName,foreignPopularName,valorNum,shirtNum};
+    };
+
+    const canAutoSaveItem=Boolean(autoSave&&multi&&typeof onAutoSave==='function'&&(!item||item.status==='pending'));
+    const tryAutoSave=photoValue=>{
+      if(!canAutoSaveItem)return false;
+      if(queueRef&&(playerQueue!==queueRef||playerQueue.items[playerQueue.index]!==item))return false;
+      const ev=evaluateItem({hasPhoto:Boolean(photoValue),photoFailed:false});
+      if(ev.reasons.length>0)return false;
+      const payload={
+        nome_popular:values.nome_popular.trim(),
+        nome_completo:values.nome_completo.trim()||null,
+        posicao:ev.currentPos,
+        data_nascimento:values.data_nascimento||null,
+        nacionalidade:values.nacionalidade.trim()||null,
+        valor_mercado:ev.valorNum,
+        clube_id:ev.currentClubId,
+        numero_camisa:ev.shirtNum,
+        imagem:photoValue
+      };
+      if(playerQueue){
+        playerQueue.autoSavedTotal=(playerQueue.autoSavedTotal||0)+1;
+        playerQueue.autoSavedRun=(playerQueue.autoSavedRun||0)+1;
+      }
+      onAutoSave(payload);
+      return true;
+    };
+
+    const pasteEl=form.querySelector('.paste');
+    const submitBtn=form.querySelector('button[type="submit"]');
+    const photoNote=photoSummary?` (${photoSummary})`:'';
+    const queueLabel=queueInfo?`Jogador ${queueInfo.current} de ${queueInfo.total}`:'';
+    const reasonText=code=>{
+      if(code==='no_club')return 'selecione (ou fixe) o clube';
+      if(code==='no_name')return 'preencha o nome popular';
+      if(code==='no_position')return rawPosicao?`posição "${rawPosicao}" não reconhecida`:'sem posição';
+      if(code==='foreign_name')return foreignFullName?'nome completo em outro idioma/alfabeto':'nome popular em outro idioma/alfabeto';
+      if(code==='photo_failed')return 'não foi possível baixar a foto automaticamente (o site pode estar bloqueando/protegido por Cloudflare) — abra o link ou cole com Ctrl+V';
+      if(code==='no_photo')return 'sem foto — cole com Ctrl+V';
+      if(code==='invalid_value')return 'valor de mercado inválido';
+      if(code==='invalid_shirt')return 'número da camisa inválido';
+      return '';
+    };
+
+    let reviewAutoRun=0;
+    let reviewCopyNote='';
+    const renderReviewStatus=({hasPhoto,photoFailed=false,photoLoading=false,extraNote=''})=>{
+      const ev=evaluateItem({hasPhoto,photoFailed,photoLoading});
+      const autoPrefix=reviewAutoRun?`${reviewAutoRun} ${reviewAutoRun===1?'jogador salvo':'jogadores salvos'} automaticamente. `:'';
+      const leadPrefix=autoPrefix||prefix;
+      const head=leadPrefix&&queueLabel?`${leadPrefix}${queueLabel}`:queueLabel||leadPrefix.trim();
+      if(ev.dup){
+        message(`${head?head+': ':''}"${ev.dup.nome_completo}" (${date(ev.dup.data_nascimento)}) já está cadastrado no clube ${name('clubes',ev.currentClubId)}.${queueInfo?' Clique em "Pular" para avançar.':''}`,true);
+        return ev;
+      }
+      if(multi&&queueInfo&&ev.reasons.length){
+        const list=ev.reasons.map(reasonText).filter(Boolean).join('; ');
+        const playerLabel=values.nome_popular?` (${values.nome_popular})`:'';
+        message(`${autoPrefix||prefix}Revisão necessária — ${queueLabel}${playerLabel}: ${list}.${photoNote}${reviewCopyNote}${extraNote}`,true);
+        return ev;
+      }
+      if(ev.needsPosition){
+        const posReason=rawPosicao?`posição "${rawPosicao}" não reconhecida — selecione para continuar.`:'selecione a posição para continuar.';
+        message(`${head?head+': ':''}${posReason}${photoNote}${reviewCopyNote}${extraNote}`,true);
+      }else if(ev.foreignFullName||ev.foreignPopularName){
+        message(`${head?head+': ':''}nome em outro idioma/alfabeto — revise antes de salvar.${photoNote}${reviewCopyNote}${extraNote}`,true);
+      }else if(hasMissing){
+        message(`${head?head+': ':''}algumas informações não foram identificadas (destacadas em vermelho).${photoNote}${reviewCopyNote}${extraNote}`,true);
+      }else{
+        message(`${head?`${head} carregado`:'Dados processados com sucesso'}${photoNote}.${reviewCopyNote}${extraNote}`,false);
+      }
+      return ev;
+    };
+
+    const focusForReview=(ev,hasPhoto)=>{
+      let targetFocus=submitBtn;
+      let selectText=false;
+      if(ev.dup&&queueInfo){targetFocus=form.querySelector('[data-batch-skip]')||submitBtn}
+      else if(!ev.hasClub){targetFocus=form.querySelector('[data-key="clube_id"] input[type="text"]')||submitBtn}
+      else if(!values.nome_popular){targetFocus=form.elements.namedItem('nome_popular')||submitBtn}
+      else if(ev.needsPosition){targetFocus=posEl||submitBtn}
+      else if(ev.foreignFullName){targetFocus=form.elements.namedItem('nome_completo')||submitBtn;selectText=true}
+      else if(ev.foreignPopularName){targetFocus=form.elements.namedItem('nome_popular')||submitBtn;selectText=true}
+      else if(!hasPhoto){targetFocus=pasteEl||submitBtn}
+      targetFocus?.focus();
+      if(selectText)targetFocus?.select?.();
+      return {targetFocus,selectText};
+    };
+
+    const stopForReview=async({hasPhoto,photoFailed=false,photoLoading=false,extraNote=''})=>{
+      reviewAutoRun=playerQueue?.autoSavedRun||0;
+      if(playerQueue)playerQueue.autoSavedRun=0;
+      const ev=renderReviewStatus({hasPhoto,photoFailed,photoLoading,extraNote});
+      form._waitPosToPhoto=ev.needsPosition&&!ev.dup;
+      const {targetFocus,selectText}=focusForReview(ev,hasPhoto);
+      const copied=!ev.dup&&values.nome_popular?await copyText(values.nome_popular):false;
+      if(gen!==applyGen||!form.isConnected)return;
+      reviewCopyNote=copied?` Nome popular "${values.nome_popular}" copiado.`:'';
+      if(copied)renderReviewStatus({hasPhoto,photoFailed,photoLoading,extraNote});
+      targetFocus?.focus();
+      if(selectText)targetFocus?.select?.();
+    };
+
+    const hasLinkedPhoto=Boolean(item?.photoUrl);
+    const readyPhoto=item?.photoData||null;
+    if(readyPhoto){
+      onSetImage(readyPhoto);
+      if(tryAutoSave(readyPhoto))return;
+      await stopForReview({hasPhoto:true,photoFailed:false,extraNote:' Foto vinculada carregada.'});
+      return;
+    }
+
+    if(hasLinkedPhoto&&item.photoData===undefined){
+      onClearImage();
+      onLoadingImage(true);
+      const preCheck=evaluateItem({hasPhoto:true,photoFailed:false});
+      const autoCandidate=Boolean(canAutoSaveItem&&preCheck.reasons.length===0);
+      if(autoCandidate){
+        const runNote=playerQueue?.autoSavedRun?`${playerQueue.autoSavedRun} ${playerQueue.autoSavedRun===1?'salvo':'salvos'} automaticamente · `:'';
+        message(`${runNote}Processando ${queueLabel} (${values.nome_popular}) — carregando foto…`);
+        const loaded=await loadItemPhoto(item);
+        if(curPhotoGen!==photoGen||gen!==applyGen||!form.isConnected||(queueRef&&playerQueue!==queueRef))return;
+        onLoadingImage(false);
+        if(loaded){
+          onSetImage(loaded);
+          if(tryAutoSave(loaded))return;
+          await stopForReview({hasPhoto:true,photoFailed:false,extraNote:' Foto vinculada carregada.'});
+        }else{
+          onFailedPhoto(item.photoUrl,()=>{
+            item.photoData=undefined;
+            item.photoPromise=null;
+            loadCurrentQueueItem({autoSave:true});
+          });
+          await stopForReview({hasPhoto:false,photoFailed:true});
+        }
+        return;
+      }
+      await stopForReview({hasPhoto:false,photoFailed:false,photoLoading:true,extraNote:' Carregando foto vinculada…'});
+      if(curPhotoGen!==photoGen||gen!==applyGen||!form.isConnected)return;
+      const loaded=await loadItemPhoto(item);
+      if(curPhotoGen!==photoGen||gen!==applyGen||!form.isConnected)return;
+      onLoadingImage(false);
+      if(loaded){
+        onSetImage(loaded);
+        const ev=renderReviewStatus({hasPhoto:true,photoFailed:false,extraNote:' Foto vinculada carregada.'});
+        if(!ev.dup&&!ev.needsPosition&&!ev.foreignFullName&&!ev.foreignPopularName&&ev.hasClub&&!form.querySelector('input:focus, select:focus')){
+          submitBtn?.focus();
+        }
+      }else{
+        onFailedPhoto(item.photoUrl,()=>{
+          item.photoData=undefined;
+          item.photoPromise=null;
+          loadCurrentQueueItem({autoSave:true});
+        });
+        renderReviewStatus({hasPhoto:false,photoFailed:true});
+      }
+      return;
+    }
+
+    onClearImage();
+    const photoFailed=Boolean(hasLinkedPhoto&&item.photoData===null);
+    if(photoFailed){
+      onFailedPhoto(item.photoUrl,()=>{
+        item.photoData=undefined;
+        item.photoPromise=null;
+        loadCurrentQueueItem({autoSave:true});
+      });
+    }
+    await stopForReview({hasPhoto:false,photoFailed});
+  };
+  const syncProgress=()=>{
+    if(!multi||!progressEl)return;
+    renderBatchProgress(progressEl,playerQueue,{
+      onJump:idx=>{
+        if(!playerQueue)return;
+        playerQueue.autoSavedRun=0;
+        playerQueue.index=idx;
+        onClearImage();
+        loadCurrentQueueItem({autoSave:false});
+      },
+      onPrev:()=>{
+        if(!playerQueue)return;
+        const prevIdx=findPrevUnsavedIndex(playerQueue,playerQueue.index);
+        if(prevIdx===-1||prevIdx===playerQueue.index){message('Não há outro jogador pendente anterior.',true);return}
+        playerQueue.autoSavedRun=0;
+        playerQueue.index=prevIdx;
+        onClearImage();
+        loadCurrentQueueItem({autoSave:false});
+      },
+      onSkip:()=>{
+        if(!playerQueue)return;
+        playerQueue.autoSavedRun=0;
+        playerQueue.items[playerQueue.index].status='skipped';
+        const nextIdx=findNextUnsavedIndex(playerQueue,playerQueue.index);
+        if(nextIdx===-1||nextIdx===playerQueue.index){
+          syncProgress();
+          message('Este é o último jogador pendente da fila. Salve ou clique em "Encerrar fila".',true);
+          return;
+        }
+        playerQueue.index=nextIdx;
+        onClearImage();
+        loadCurrentQueueItem({prefix:'Jogador pulado. ',autoSave:true});
+      },
+      onClear:()=>{
+        playerQueue=null;
+        cancelAutoPhoto();
+        form._waitPosToPhoto=false;
+        onClearImage();
+        for(const key of PLAYER_PASTE_FIELDS){
+          const el=form.elements.namedItem(key);
+          if(!el)continue;
+          el.classList.remove('field-missing');
+          if(key==='posicao'&&isPosPinned())continue;
+          el.value='';
+        }
+        syncProgress();
+        message('Fila de jogadores encerrada.');
+        pasteInput.focus();
+      }
+    });
+  };
+  const loadCurrentQueueItem=({prefix='',photoSummary='',autoSave=true}={})=>{
+    if(!multi||!playerQueue?.items?.length){syncProgress();return}
+    const item=playerQueue.items[playerQueue.index];
+    if(!item){playerQueue=null;syncProgress();return}
+    syncProgress();
+    prefetchQueuePhotos(playerQueue,playerQueue.index);
+    applyParsed(item.parsed,{prefix,queueInfo:{current:playerQueue.index+1,total:playerQueue.items.length},item,photoSummary,autoSave});
+  };
+  const run=async()=>{
+    const text=pasteInput.value;
+    const photosText=photosInput?.value||'';
+    if(multi&&!text.trim()&&photosText.trim()&&playerQueue?.items?.length){
+      const entries=parsePlayerPhotosPaste(photosText);
+      if(!entries.length){message('Nenhuma URL de foto válida encontrada.',true);photosInput.focus();return}
+      const matched=linkPhotosToQueue(playerQueue,entries);
+      photosInput.value='';
+      playerQueue.autoSavedRun=0;
+      prefetchQueuePhotos(playerQueue,playerQueue.index);
+      loadCurrentQueueItem({photoSummary:`${matched} de ${playerQueue.items.length} fotos vinculadas`,autoSave:true});
+      return;
+    }
+    if(!text.trim()){message('Cole os dados do jogador antes de processar.',true);pasteInput.focus();return}
+    if(multi){
+      const lines=splitPlayerPasteLines(text);
+      if(!lines.length){message('Cole os dados do jogador antes de processar.',true);pasteInput.focus();return}
+      playerQueue={items:lines.map(raw=>({raw,parsed:parsePlayerPaste(raw),status:'pending',photoUrl:null,photoData:undefined,photoPromise:null})),index:0,autoSavedTotal:0,autoSavedRun:0};
+      let photoSummary='';
+      if(photosText.trim()){
+        const entries=parsePlayerPhotosPaste(photosText);
+        const matched=linkPhotosToQueue(playerQueue,entries);
+        photoSummary=`${matched} de ${playerQueue.items.length} fotos vinculadas`;
+        photosInput.value='';
+      }
+      pasteInput.value='';
+      onClearImage();
+      loadCurrentQueueItem({photoSummary,autoSave:true});
+      return;
+    }
+    const lines=splitPlayerPasteLines(text);
+    const parsed=parsePlayerPaste(lines[0]??text);
+    await applyParsed(parsed);
+  };
+  btn.onclick=run;
+  pasteInput.addEventListener('paste',()=>{setTimeout(()=>{if(pasteInput.value.trim())btn.focus()},0)});
+  photosInput?.addEventListener('paste',()=>{setTimeout(()=>{if(photosInput.value.trim())btn.focus()},0)});
+  const onKey=e=>{
+    if(multi){
+      if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();run()}
+    }else if(e.key==='Enter'){
+      e.preventDefault();run();
+    }
+  };
+  pasteInput.addEventListener('keydown',onKey);
+  photosInput?.addEventListener('keydown',onKey);
+  return {loadCurrentQueueItem,syncProgress,cancelAutoPhoto};
+}
+let data=Object.fromEntries(tables.map(t=>[t,[]])), page='home', reg='campeonatos', audience='clubes', perf='geral', edit=null, image=null, user=null, filter={camp:'',year:'',club:'',metric:'media'}, busy=false, schemaPending=false, jogosView='list';
+let pendingBgSaves=0, optimisticSeq=0, bgSaveErrors=[], activePlayersView=null, pendingFormRestore=null, pendingGameRestore=null;
+const BG_SAVE_CONCURRENCY=4;
+let activeBgSaves=0, bgSaveQueue=[];
+function drainBgSaveQueue(){
+  while(activeBgSaves<BG_SAVE_CONCURRENCY&&bgSaveQueue.length){
+    const task=bgSaveQueue.shift();
+    activeBgSaves++;
+    task().finally(()=>{
+      activeBgSaves--;
+      drainBgSaveQueue();
+    });
+  }
+}
+function updateConnectionStatus(){
+  const el=$('#status');
+  if(!el)return;
+  if(pendingBgSaves>0){
+    el.textContent=`Supabase · salvando (${pendingBgSaves})…`;
+  }else{
+    el.textContent=schemaPending?'Supabase · migração pendente':'Supabase · conectado';
+  }
+}
+window.addEventListener('beforeunload',e=>{
+  if(pendingBgSaves>0){e.preventDefault();e.returnValue=''}
+});
+function renderBgErrors(){
+  const el=$('#bg-errors');
+  if(!el)return;
+  if(!bgSaveErrors.length){el.hidden=true;el.innerHTML='';return}
+  el.hidden=false;
+  el.innerHTML=bgSaveErrors.map(err=>`<div class="bg-error-item"><div class="bg-error-text"><strong>Erro ao salvar "${esc(err.label)}"</strong><span>${esc(err.message)}</span></div><div class="bg-error-actions"><button type="button" class="secondary" data-bg-retry="${esc(err.id)}">Tentar novamente</button><button type="button" class="secondary" data-bg-load="${esc(err.id)}">Abrir no formulário</button><button type="button" class="secondary bg-error-close" data-bg-dismiss="${esc(err.id)}" aria-label="Fechar">×</button></div></div>`).join('');
+  el.querySelectorAll('[data-bg-retry]').forEach(b=>b.onclick=()=>{
+    const err=bgSaveErrors.find(e=>e.id===b.dataset.bgRetry);
+    if(!err)return;
+    if(err.type==='game')retryBgGameSave(err.id);
+    else retryBgPlayerSave(err.id);
+  });
+  el.querySelectorAll('[data-bg-load]').forEach(b=>b.onclick=()=>{
+    const err=bgSaveErrors.find(e=>e.id===b.dataset.bgLoad);
+    if(!err)return;
+    if(err.type==='game')loadBgFailedGame(err.id);
+    else loadBgFailedPlayer(err.id);
+  });
+  el.querySelectorAll('[data-bg-dismiss]').forEach(b=>b.onclick=()=>{
+    bgSaveErrors=bgSaveErrors.filter(e=>e.id!==b.dataset.bgDismiss);
+    renderBgErrors();
+  });
+}
+function enqueueBackgroundPlayerSave(payload,{queueRef=null,queueIdx=null}={}){
+  const tempId=`temp-${++optimisticSeq}-${Date.now()}`;
+  const optimisticRow={...payload,id:tempId,created_at:new Date().toISOString(),_pending:true};
+  data.jogadores=[...data.jogadores,optimisticRow];
+  if(queueRef&&queueRef===playerQueue&&queueIdx!=null&&queueRef.items[queueIdx]){
+    queueRef.items[queueIdx].status='saved';
+  }
+  pendingBgSaves++;
+  updateConnectionStatus();
+  activePlayersView?.refreshTable?.();
+  activePlayersView?.syncProgress?.();
+  bgSaveQueue.push(()=>db.from('jogadores').insert(payload).select('*').single().then(({data:row,error})=>{
+    if(error)throw error;
+    if(!row?.id)throw new Error('O banco não retornou o jogador cadastrado.');
+    let replaced=false;
+    data.jogadores=data.jogadores.map(p=>{if(p.id===tempId){replaced=true;return row}return p});
+    if(!replaced&&!data.jogadores.some(p=>p.id===row.id))data.jogadores=[...data.jogadores,row];
+    activePlayersView?.refreshTable?.();
+  }).catch(e=>{
+    data.jogadores=data.jogadores.filter(p=>p.id!==tempId);
+    if(queueRef&&queueRef===playerQueue&&queueIdx!=null&&queueRef.items[queueIdx]){
+      queueRef.items[queueIdx].status='error';
+    }
+    const errMsg=isMissingTableError(e)?'Execute migration_jogadores_escalacoes.sql no SQL Editor do Supabase antes de salvar.':e.code==='23505'?'Esse jogador já está cadastrado neste clube.':(e.message||'Falha de conexão ao salvar no Supabase.');
+    const label=payload.nome_popular||payload.nome_completo||'Jogador';
+    bgSaveErrors=[...bgSaveErrors,{id:`bgerr-${++optimisticSeq}`,label,message:errMsg,payload:{...payload},queueRef,queueIdx}];
+    renderBgErrors();
+    notify(`Erro ao salvar "${label}" em segundo plano: ${errMsg}`,true);
+    activePlayersView?.refreshTable?.();
+    activePlayersView?.syncProgress?.();
+  }).finally(()=>{
+    pendingBgSaves=Math.max(0,pendingBgSaves-1);
+    updateConnectionStatus();
+  }));
+  drainBgSaveQueue();
+}
+function retryBgPlayerSave(errId){
+  const err=bgSaveErrors.find(e=>e.id===errId);
+  if(!err)return;
+  bgSaveErrors=bgSaveErrors.filter(e=>e.id!==errId);
+  renderBgErrors();
+  const dup=findDuplicatePlayerInClub(err.payload);
+  if(dup){
+    notify(`O jogador "${dup.nome_completo}" (${date(dup.data_nascimento)}) já está cadastrado no clube ${name('clubes',err.payload.clube_id)}.`,true);
+    return;
+  }
+  notify(`Reenviando "${err.label}" em segundo plano…`);
+  enqueueBackgroundPlayerSave(err.payload,{queueRef:err.queueRef,queueIdx:err.queueIdx});
+}
+function loadBgFailedPlayer(errId){
+  const err=bgSaveErrors.find(e=>e.id===errId);
+  if(!err)return;
+  bgSaveErrors=bgSaveErrors.filter(e=>e.id!==errId);
+  renderBgErrors();
+  page='cadastros';
+  reg='jogadores';
+  edit=null;
+  image=err.payload.imagem??null;
+  pendingFormRestore={...err.payload};
+  if(err.queueRef&&err.queueRef===playerQueue&&err.queueIdx!=null&&playerQueue.items[err.queueIdx]){
+    playerQueue.index=err.queueIdx;
+  }
+  render();
+  notify(`Dados de "${err.label}" reabertos no formulário para revisão.`,true);
+}
+function saveNewPlayerInstant(payload,{auto=false}={}){
+  const queueRef=playerQueue?.items?.length?playerQueue:null;
+  const queueIdx=queueRef?queueRef.index:null;
+  edit=null;
+  image=null;
+  enqueueBackgroundPlayerSave(payload,{queueRef,queueIdx});
+  if(queueRef){
+    if(!auto)queueRef.autoSavedRun=0;
+    const nextIdx=findNextUnsavedIndex(queueRef,queueIdx);
+    if(nextIdx!==-1){
+      queueRef.index=nextIdx;
+      const nextPrefix=auto?'':'Jogador salvo! ';
+      if(activePlayersView?.loadNextInPlace){
+        activePlayersView.loadNextInPlace(nextPrefix,{auto});
+        return;
+      }
+      playerQueueSavedPrefix=nextPrefix;
+      render();
+      return;
+    }
+    const totalDone=queueRef.items.length;
+    const autoDone=queueRef.autoSavedTotal||0;
+    playerQueue=null;
+    if(activePlayersView?.finishBatchInPlace){
+      activePlayersView.finishBatchInPlace(totalDone,autoDone);
+      return;
+    }
+    render();
+    const autoSummary=autoDone===totalDone?' automaticamente':autoDone>0?` (${autoDone} automaticamente)`:'';
+    notify(`Lote concluído! Todos os ${totalDone} ${totalDone===1?'jogador foi salvo':'jogadores foram salvos'}${autoSummary}.`);
+    (content.querySelector('form [data-quick-paste]')||content.querySelector('form input[name="nome_popular"]'))?.focus();
+    return;
+  }
+  if(activePlayersView?.resetFormInPlace){
+    activePlayersView.resetFormInPlace();
+    return;
+  }
+  render();
+  notify('Jogador salvo!');
+}
+const GAME_PAGE_SIZE=50, CLUB_PAGE_SIZE=20;
+let gamePage=1, clubPage=1, roundCamp='', clubStatsId='', playerClubFilter='', selectedPlayerIds=new Set(), lastSelectedPlayerId=null, clubSort={key:'media',dir:'desc'}, campSort={key:'media',dir:'desc'}, roundSort={key:'rodada',dir:'asc'}, clubPosSort={key:'pos',dir:'asc'}, playerSort={key:'nome_popular',dir:'asc'};
+const names={home:['Visão geral','Acompanhe os indicadores da sua base de futebol.'],cadastros:['Cadastros','Gerencie campeonatos, clubes, estádios e jogadores.'],jogos:['Jogos','Consulte indicadores e registre partidas com escalações e gols.'],clubes:['Clubes','Estatísticas de vitórias por posição dos adversários na tabela.'],analise:['Análise de público','Compare clubes, campeonatos e rodadas.'],desempenho:['Desempenho','Classificação e indicadores de cada clube.']};
+const get=(t,id)=>data[t].find(x=>x.id===id), name=(t,id)=>get(t,id)?.nome??'—', playerName=id=>get('jogadores',id)?.nome_popular??'—', date=v=>v?v.split('-').reverse().join('/'):'—', img=x=>x?.imagem&&/^(?:data:image\/(?:png|jpeg|webp);base64,|https?:\/\/)/i.test(x.imagem)?`<img src="${esc(x.imagem)}" alt="" referrerpolicy="no-referrer">`:'';
+function dateTime(v){if(!v)return '—';const d=new Date(v);if(Number.isNaN(d.getTime()))return '—';return d.toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).replace(', ',' ')}
+function notify(m,error=false){let el=$('#notice');el.textContent=m;el.hidden=!m;el.classList.toggle('error',error)}
+function theme(v){document.documentElement.dataset.theme=v;localStorage.setItem('pd-theme',v);$('#theme').value=v}theme(localStorage.getItem('pd-theme')==='light'?'light':'dark');$('#theme').onchange=e=>theme(e.target.value);
+function setSidebarPinned(pinned){
+  document.documentElement.dataset.sidebar=pinned?'pinned':'auto';
+  try{localStorage.setItem('pd-sidebar-pinned',pinned?'1':'0')}catch{}
+  const btn=$('#sidebar-pin');
+  if(btn){
+    btn.setAttribute('aria-pressed',String(pinned));
+    btn.textContent=pinned?'Fixado · soltar':'Fixar';
+    btn.title=pinned?'Desafixar para recolher automaticamente ao tirar o mouse':'Fixar menu lateral aberto';
+  }
+}
+setSidebarPinned(localStorage.getItem('pd-sidebar-pinned')==='1');
+$('#sidebar-pin')?.addEventListener('click',()=>{
+  const next=document.documentElement.dataset.sidebar!=='pinned';
+  setSidebarPinned(next);
+  if(!next)$('#sidebar-pin').blur();
+});
+function isMissingTableError(error){return Boolean(error&&(error.code==='42P01'||error.code==='PGRST205'||/does not exist|Could not find the table/i.test(error.message||'')))}
+async function load(){
+  schemaPending=false;
+  const result=await Promise.all(tables.map(async t=>{
+    let rows=[],start=0;
+    while(true){
+      let {data:r,error}=await db.from(t).select('*').order('id').range(start,start+499);
+      if(error){
+        if(extendedTables.includes(t)&&isMissingTableError(error)){schemaPending=true;return [t,[]]}
+        throw error;
+      }
+      rows.push(...r);
+      if(r.length<500)break;
+      start+=500;
+    }
+    return [t,rows];
+  }));
+  const pendingPlayers=(data.jogadores||[]).filter(p=>p._pending);
+  const pendingGames=(data.jogos||[]).filter(g=>g._pending);
+  const pendingGameIds=new Set(pendingGames.map(g=>g.id));
+  const pendingLineups=(data.jogo_jogadores||[]).filter(r=>r._pending||pendingGameIds.has(r.jogo_id));
+  const pendingGoals=(data.jogo_gols||[]).filter(r=>r._pending||pendingGameIds.has(r.jogo_id));
+  data=Object.fromEntries(result);
+  if(pendingPlayers.length)data.jogadores=[...data.jogadores,...pendingPlayers];
+  if(pendingGames.length){
+    const byId=new Map(pendingGames.map(g=>[g.id,g]));
+    data.jogos=[...data.jogos.map(g=>byId.get(g.id)||g),...pendingGames.filter(g=>!data.jogos.some(x=>x.id===g.id))];
+    data.jogo_jogadores=[...data.jogo_jogadores.filter(r=>!pendingGameIds.has(r.jogo_id)),...pendingLineups];
+    data.jogo_gols=[...data.jogo_gols.filter(r=>!pendingGameIds.has(r.jogo_id)),...pendingGoals];
+  }
+  updateConnectionStatus();
+}
+async function start(){
+  $('#app').hidden=false;
+  $('#status').textContent='Conectando…';
+  content.innerHTML='<div class="panel"><p>Conectando ao Supabase…</p></div>';
+  document.querySelectorAll('nav button').forEach(b=>b.disabled=true);
+  try {
+    let {data:d,error}=await db.auth.getSession();
+    if(error)throw error;
+    if(!d.session){
+      const result=await db.auth.signInAnonymously();
+      if(result.error)throw result.error;
+      d=result.data;
+    }
+    if(!d.session)throw new Error('Não foi possível iniciar a sessão automática.');
+    user=d.session.user;
+    await load();
+    applyRouteFromUrl();
+    notify(schemaPending?'Execute o arquivo migration_jogadores_escalacoes.sql no SQL Editor do Supabase para habilitar jogadores, escalações e posições.':'' ,schemaPending);
+    render({replaceUrl:true});
+    document.querySelectorAll('nav button').forEach(b=>b.disabled=false);
+  } catch(e){
+    $('#status').textContent='Falha na conexão';
+    notify(e.message||'Não foi possível conectar ao banco.',true);
+    content.innerHTML='<div class="panel"><h2>Conexão não iniciada</h2><p>Se o acesso anônimo estiver desativado, habilite Anonymous Sign-Ins em Authentication no painel Supabase. Depois tente novamente.</p><div class="actions"><button id="retry-connection">Tentar novamente</button></div></div>';
+    $('#retry-connection').onclick=start;
+  }
+}
+start();
+const validTabs={
+  cadastros:['campeonatos','clubes','estadios','jogadores'],
+  analise:['clubes','campeonatos','rodadas'],
+  desempenho:['geral','mandante','visitante']
+};
+let syncingPopstate=false;
+function currentRoutePath(){
+  if(page==='cadastros')return `/cadastros/${reg}`;
+  if(page==='jogos')return edit?`/jogos/editar/${edit}`:jogosView==='form'?'/jogos/inserir':'/jogos';
+  if(page==='analise')return `/analise/${audience}`;
+  if(page==='desempenho')return `/desempenho/${perf}`;
+  if(page==='clubes')return '/clubes';
+  return '/home';
+}
+function syncUrl(replace=false){
+  if(syncingPopstate||location.protocol==='file:')return;
+  const target=currentRoutePath();
+  if(location.pathname===target&&!location.search&&!location.hash)return;
+  try{history[replace?'replaceState':'pushState']({page,reg,audience,perf,jogosView,edit},'',target)}catch{}
+}
+function applyRouteFromUrl(){
+  const rawPath=location.pathname==='/'&&location.hash.startsWith('#/')?location.hash.slice(1):location.pathname;
+  const segs=rawPath.replace(/^\/+|\/+$/g,'').split('/').filter(Boolean).map(s=>decodeURIComponent(s).toLowerCase());
+  const rawSegs=rawPath.replace(/^\/+|\/+$/g,'').split('/').filter(Boolean).map(s=>decodeURIComponent(s));
+  const [p='',sub='']=segs;
+  edit=null;image=null;jogosView='list';
+  if(!p||p==='home'||p==='visao-geral'||p==='index.html'){
+    page='home';
+  }else if(p==='cadastros'){
+    page='cadastros';
+    reg=validTabs.cadastros.includes(sub)?sub:'campeonatos';
+  }else if(p==='jogos'){
+    page='jogos';
+    if(sub==='inserir'||sub==='novo'){jogosView='form'}
+    else if(sub==='editar'&&rawSegs[2]&&get('jogos',rawSegs[2])){jogosView='form';edit=rawSegs[2]}
+    else{jogosView='list'}
+  }else if(p==='clubes'){
+    page='clubes';
+  }else if(p==='analise'){
+    page='analise';
+    audience=validTabs.analise.includes(sub)?sub:'clubes';
+  }else if(p==='desempenho'){
+    page='desempenho';
+    perf=validTabs.desempenho.includes(sub)?sub:'geral';
+  }else{
+    page='home';
+  }
+}
+window.addEventListener('popstate',()=>{
+  if(!user)return;
+  syncingPopstate=true;
+  applyRouteFromUrl();
+  render();
+  syncingPopstate=false;
+});
+function navigate(p){gamePage=1;clubPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};page=p;edit=null;image=null;filter={camp:'',year:'',club:'',metric:'media'};notify(schemaPending?'Execute o arquivo migration_jogadores_escalacoes.sql no SQL Editor do Supabase para habilitar jogadores, escalações e posições.':'',schemaPending);render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
+function render({replaceUrl=false}={}){activePlayersView=null;syncUrl(replaceUrl);document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#heading').textContent=names[page][0];$('#subtitle').textContent=names[page][1];document.title=`${names[page][0]} · Público & Desempenho`;({home, cadastros, jogos, clubes, analise, desempenho}[page])()}
+function tabs(items,value,fn){const div=document.createElement('div');div.className='tabs';items.forEach(([id,label])=>{const b=document.createElement('button');b.textContent=label;b.classList.toggle('active',id===value);b.onclick=()=>fn(id);div.append(b)});content.append(div)}
+function panel(html){const el=document.createElement('div');el.className='panel';el.innerHTML=html;content.append(el);return el}
+function metrics(items){const el=document.createElement('div');el.className='metrics';el.innerHTML=items.map(([label,value,extra])=>{const tip=extra?.title?` title="${esc(extra.title)}"`:'';const sub=extra?.sub?`<small${tip}>${esc(extra.sub)}</small>`:'';return `<div class="metric"${tip}><span>${esc(label)}</span><strong>${esc(value)}</strong>${sub}</div>`}).join('');content.append(el)}
+function table(headers,rows){const p=panel(`<div class="scroll"><table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map(x=>`<td>${x}</td>`).join('')}</tr>`).join('')}</tbody></table>${rows.length?'':'<div class="empty">Nenhum registro encontrado.</div>'}</div>`);return p}
+function field(label,key,value='',type='text',attrs='',req=true){return `<label>${esc(label)}<input name="${key}" type="${type}" value="${esc(value)}" ${req?'required ':''}${attrs}></label>`}
+function comboBox(key,items,value='',optional=false,placeholder=''){return `<div class="combobox" data-key="${key}"><input type="text" autocomplete="off" placeholder="${esc(placeholder||(optional?'Todos · digite para filtrar':'Digite para pesquisar'))}" value="${esc(items.find(x=>x.id===value)?.label||'')}" ${optional?'':'required'}><input type="hidden" name="${key}" value="${esc(value)}"><div class="combo-options" hidden></div></div>`}
+function combo(label,key,items,value='',optional=false,placeholder=''){return `<label>${esc(label)}${comboBox(key,items,value,optional,placeholder)}</label>`}
+function normalizeText(s){return String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase()}
+function bindCombo(root,key,items,onChange=()=>{},optional=false,behavior={}){
+  const wrap=root.querySelector(`[data-key="${key}"]`),input=wrap.querySelector('input[type=text]'),hidden=wrap.querySelector('input[type=hidden]'),list=wrap.querySelector('.combo-options');
+  const available=()=>typeof items==='function'?items():items;
+  let matches=[],active=-1;
+  list.id='combo-list-'+key;list.setAttribute('role','listbox');input.setAttribute('role','combobox');input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-controls',list.id);input.setAttribute('aria-expanded','false');
+  function close(){list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant')}
+  function highlight(index,scroll=false){active=index;Array.from(list.querySelectorAll('[role="option"]')).forEach((b,i)=>{b.classList.toggle('combo-active',i===active);b.setAttribute('aria-selected',String(i===active));if(i===active){input.setAttribute('aria-activedescendant',b.id);if(scroll)b.scrollIntoView({block:'nearest'})}});if(active<0)input.removeAttribute('aria-activedescendant')}
+  function show(){if(input.readOnly)return;list.replaceChildren();const q=hidden.value?'':normalizeText(input.value);matches=available().filter(x=>normalizeText(x.search||x.label).includes(q));if(optional&&behavior.includeAll!==false&&!q)matches=[{id:'',label:'',display:behavior.allLabel||'Todos'},...matches];
+    matches.forEach((x,i)=>{let b=document.createElement('button');b.type='button';b.tabIndex=-1;b.id=list.id+'-'+i;b.setAttribute('role','option');if(x.optionHtml)b.innerHTML=x.optionHtml;else b.textContent=x.display||x.label;b.onmousedown=e=>e.preventDefault();b.onmouseenter=()=>highlight(i);b.onclick=()=>{if(choose(x))behavior.advance?.()};list.append(b)});
+    if(!matches.length)list.textContent=typeof behavior.emptyText==='function'?behavior.emptyText():(behavior.emptyText||'Nenhum resultado');list.hidden=false;input.setAttribute('aria-expanded','true');const selected=matches.findIndex(x=>x.id===hidden.value&&Boolean(hidden.value));highlight(selected>=0?selected:matches.length?0:-1);
+  }
+  function choose(x,emit=true){if(!x)return false;if(x.id&&!available().some(v=>v.id===x.id))return false;input.value=x.label;hidden.value=x.id;input.setCustomValidity('');close();if(emit)onChange(x.id);return true}
+  function clear(emit=true){choose({id:'',label:''},emit)}
+  function validateSelection(){if(hidden.value&&!available().some(x=>x.id===hidden.value))clear(false);if(!list.hidden)show()}
+  input.onfocus=show;input.onclick=()=>{if(list.hidden)show()};
+  input.oninput=()=>{const previous=hidden.value;hidden.value='';input.setCustomValidity(input.value?'Selecione uma opção da lista.':'');if(previous)behavior.onClear?.();show();if(!input.value&&optional)onChange('')};
+  input.onblur=()=>{if((!optional||behavior.autoSelectOnBlur)&&!list.hidden&&!hidden.value&&input.value.trim()&&active>=0)choose(matches[active]);else{if(!optional&&!hidden.value&&behavior.restoreOnEmpty)behavior.restoreOnEmpty();close()}};
+  input.onkeydown=e=>{if(input.readOnly)return;if(e.key==='Escape'){close();return}if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(list.hidden)show();else if(matches.length)highlight((active+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length,true);return}if(e.key==='Enter'&&!e.ctrlKey&&!e.metaKey&&!list.hidden){e.preventDefault();if(active>=0&&choose(matches[active]))behavior.advance?.();return}if(e.key==='Tab'){
+      // Confirma a opção e executa a navegação no mesmo evento, sem depender do blur.
+      if(!hidden.value&&input.value.trim()){
+        if(list.hidden)show();
+        const exact=matches.find(x=>normalizeText(x.label)===normalizeText(input.value));
+        choose(exact||matches[active]);
+      }
+      close();
+      if(!e.shiftKey&&hidden.value&&behavior.advance){e.preventDefault();behavior.advance()}
+    }};
+  return {choose,clear,validateSelection,input,hidden};
+}
+const options=(t,predicate=()=>true)=>data[t].filter(predicate).sort((a,b)=>a.nome.localeCompare(b.nome,'pt-BR')).map(x=>({id:x.id,label:x.nome}));
+function playerAvatarMarkup(p){
+  if(!p)return '<span class="lineup-avatar is-empty" aria-hidden="true"></span>';
+  const pic=img(p);
+  if(pic)return `<span class="lineup-avatar">${pic}</span>`;
+  const initials=String(p.nome_popular||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase()||'?';
+  return `<span class="lineup-avatar is-initials" aria-hidden="true">${esc(initials)}</span>`;
+}
+function playerShirtMarkup(p){
+  const hasNum=p&&p.numero_camisa!=null&&p.numero_camisa!=='';
+  return `<span class="lineup-shirt${hasNum?'':' is-empty'}" title="${hasNum?`Camisa ${esc(p.numero_camisa)}`:'Sem número da camisa'}">${hasNum?'#'+esc(p.numero_camisa):'—'}</span>`;
+}
+function playerOptionItem(p,{showShirt=true}={}){
+  const shirtPart=showShirt?playerShirtMarkup(p):'';
+  const search=[p.nome_popular,p.nome_completo,showShirt&&p.numero_camisa!=null?String(p.numero_camisa):''].filter(Boolean).join(' ');
+  return {
+    id:p.id,
+    label:p.nome_popular,
+    search,
+    optionHtml:`<span class="combo-player-opt">${playerAvatarMarkup(p)}${shirtPart}<span class="combo-player-name">${esc(p.nome_popular)}</span></span>`
+  };
+}
+function updateRowPlayerMeta(row,playerId){
+  if(!row)return;
+  const p=playerId?get('jogadores',playerId):null;
+  const avatarSlot=row.querySelector('[data-player-avatar]');
+  if(avatarSlot)avatarSlot.innerHTML=playerAvatarMarkup(p);
+  const shirtSlot=row.querySelector('[data-player-shirt]');
+  if(shirtSlot)shirtSlot.innerHTML=playerShirtMarkup(p);
+}
+function playerOptions(clubId,excludeIds=new Set()){
+  if(!clubId)return [];
+  return data.jogadores
+    .filter(p=>p.clube_id===clubId&&p.posicao!=='Técnico'&&!excludeIds.has(p.id))
+    .sort((a,b)=>a.nome_popular.localeCompare(b.nome_popular,'pt-BR'))
+    .map(p=>playerOptionItem(p,{showShirt:true}));
+}
+function coachOptions(clubId){
+  if(!clubId)return [];
+  return data.jogadores
+    .filter(p=>p.clube_id===clubId&&p.posicao==='Técnico')
+    .sort((a,b)=>a.nome_popular.localeCompare(b.nome_popular,'pt-BR'))
+    .map(p=>playerOptionItem(p,{showShirt:false}));
+}
+function defaultCoachForClub(clubId){
+  if(!clubId)return '';
+  const coaches=data.jogadores.filter(p=>p.clube_id===clubId&&p.posicao==='Técnico');
+  if(coaches.length===1)return coaches[0].id;
+  if(coaches.length>1){
+    const prev=data.jogos
+      .filter(j=>(j.casa_id===clubId&&j.tecnico_casa_id)||(j.fora_id===clubId&&j.tecnico_fora_id))
+      .sort((a,b)=>b.data.localeCompare(a.data)||a.id.localeCompare(b.id))[0];
+    const prevId=prev?(prev.casa_id===clubId?prev.tecnico_casa_id:prev.tecnico_fora_id):'';
+    if(prevId&&coaches.some(c=>c.id===prevId))return prevId;
+  }
+  return '';
+}
+function extractSlugNameFromUrl(url){
+  const m=String(url??'').match(/transfermarkt\.[^/]+\/([^/]+)\/profil\//i);
+  if(!m)return '';
+  try{return decodeURIComponent(m[1]).replace(/[-_]+/g,' ').trim()}
+  catch{return m[1].replace(/[-_]+/g,' ').trim()}
+}
+function parseLineupSideToken(raw){
+  const n=normalizeText(raw);
+  if(n==='casa'||n==='mandante'||n==='home')return 'casa';
+  if(n==='fora'||n==='visitante'||n==='away')return 'fora';
+  return '';
+}
+function parseLineupRoleToken(raw){
+  const n=normalizeText(raw);
+  if(n.startsWith('titular'))return 'titular';
+  if(n.startsWith('reserva')||n.startsWith('suplente')||n.startsWith('banco'))return 'reserva';
+  if(n.includes('tecnico')||n.includes('treinador')||n==='coach')return 'tecnico';
+  return '';
+}
+function parseLineupPaste(raw){
+  const lines=splitPlayerPasteLines(raw);
+  const sides={
+    casa:{clubName:'',formation:'',starters:[],subs:[],coach:null},
+    fora:{clubName:'',formation:'',starters:[],subs:[],coach:null}
+  };
+  let parsedCount=0;
+  for(const line of lines){
+    let parts=line.includes('\t')
+      ? line.split('\t').map(s=>s.trim())
+      : line.trim().split(/\s{2,}/).map(s=>s.trim());
+    if(parts.length<5)continue;
+    const side=parseLineupSideToken(parts[1]);
+    const tipo=parseLineupRoleToken(parts[3]);
+    if(!side||!tipo)continue;
+    const clubName=parts[0]||'';
+    const formation=parts[2]||'';
+    let camisa='', nome='', subRaw='', url='';
+    if(line.includes('\t')){
+      camisa=parsePasteShirtNumber(parts[4]);
+      nome=(parts[5]||'').trim();
+      subRaw=parts[6]||'';
+      url=parts.slice(7).find(p=>/^https?:\/\/\S+$/i.test(p))||'';
+      if(!url&&/^https?:\/\/\S+$/i.test(subRaw)){url=subRaw;subRaw=''}
+    }else{
+      const urlIdx=parts.findIndex((p,i)=>i>=4&&/^https?:\/\/\S+$/i.test(p));
+      url=urlIdx>=0?parts[urlIdx]:'';
+      const mid=parts.slice(4,urlIdx>=0?urlIdx:parts.length).filter(Boolean);
+      if(mid.length&&parsePasteShirtNumber(mid[0]))camisa=parsePasteShirtNumber(mid.shift());
+      if(mid.length&&/^(sim|nao|não|s|n|yes|no)$/i.test(normalizeText(mid[mid.length-1])))subRaw=mid.pop();
+      nome=mid.join(' ').trim();
+    }
+    if(!nome&&!camisa)continue;
+    const substituido=/^(sim|s|yes|true|1|x)$/i.test(normalizeText(subRaw));
+    const urlSlugName=extractSlugNameFromUrl(url);
+    const entry={side,clubName,formation,tipo,camisa,nome,substituido,url,urlSlugName};
+    const bucket=sides[side];
+    if(clubName&&!bucket.clubName)bucket.clubName=clubName;
+    if(formation&&!bucket.formation)bucket.formation=formation;
+    if(tipo==='titular'){
+      if(bucket.starters.length<11)bucket.starters.push(entry);
+    }else if(tipo==='reserva'){
+      if(bucket.subs.length<6)bucket.subs.push(entry);
+    }else if(tipo==='tecnico'){
+      if(!bucket.coach)bucket.coach=entry;
+    }
+    parsedCount++;
+  }
+  return {sides,parsedCount};
+}
+function matchClubByPastedName(clubName,clubList){
+  const key=normalizePlayerKey(clubName);
+  if(!key||!clubList.length)return null;
+  const exact=clubList.filter(c=>normalizePlayerKey(c.label)===key);
+  if(exact.length===1)return exact[0];
+  const contains=clubList.filter(c=>{
+    const ck=normalizePlayerKey(c.label);
+    return ck.length>=3&&(hasTokenSequence(key,ck)||hasTokenSequence(ck,key));
+  });
+  if(contains.length===1)return contains[0];
+  const loose=clubList.filter(c=>{
+    const ck=normalizePlayerKey(c.label);
+    return ck.length>=3&&(key.includes(ck)||ck.includes(key));
+  });
+  return loose.length===1?loose[0]:null;
+}
+function sharesLongToken(a,b,minLen=4){
+  if(!a||!b)return false;
+  const setA=new Set(a.split(' ').filter(t=>t.length>=minLen));
+  return b.split(' ').some(t=>t.length>=minLen&&setA.has(t));
+}
+function lastNameToken(key){
+  const parts=String(key??'').split(' ').filter(t=>t.length>=3);
+  return parts.length?parts[parts.length-1]:'';
+}
+function normalizeShirtVal(v){
+  if(v==null||String(v).trim()==='')return '';
+  const n=Number(String(v).trim());
+  return Number.isInteger(n)&&n>=1&&n<=999?String(n):'';
+}
+function buildPlayerMatchInfo(pool){
+  return pool.map(p=>{
+    const pk=normalizePlayerKey(p.nome_popular);
+    const fk=normalizePlayerKey(p.nome_completo);
+    return {
+      p,
+      pk,
+      fk,
+      pkLast:lastNameToken(pk),
+      fkLast:lastNameToken(fk),
+      ps:normalizeShirtVal(p.numero_camisa)
+    };
+  });
+}
+function matchPassForEntry(entry,info,passNum){
+  const nameKey=normalizePlayerKey(entry.nome);
+  const slugKey=normalizePlayerKey(entry.urlSlugName);
+  const nameLast=lastNameToken(nameKey);
+  const slugLast=lastNameToken(slugKey);
+  const shirt=normalizeShirtVal(entry.camisa);
+  const isCoach=entry.tipo==='tecnico';
+  const shirtMatches=x=>Boolean(shirt&&x.ps&&x.ps===shirt);
+  const shirtConflict=x=>Boolean(shirt&&x.ps&&x.ps!==shirt);
+  const pickUnique=cands=>{
+    if(cands.length===1)return cands[0].p;
+    if(cands.length>1&&shirt){
+      const byShirt=cands.filter(shirtMatches);
+      if(byShirt.length===1)return byShirt[0].p;
+    }
+    return null;
+  };
+  const exactNameMatch=x=>Boolean(
+    (nameKey&&(x.pk===nameKey||x.fk===nameKey))||
+    (slugKey&&(x.pk===slugKey||x.fk===slugKey))
+  );
+  const seqNameMatch=x=>Boolean(
+    (nameKey&&((x.fk&&hasTokenSequence(x.fk,nameKey))||(x.pk.length>=3&&hasTokenSequence(nameKey,x.pk))||(x.pk&&hasTokenSequence(x.pk,nameKey))))||
+    (slugKey&&((x.fk&&hasTokenSequence(x.fk,slugKey))||(x.pk.length>=3&&hasTokenSequence(slugKey,x.pk))||(x.pk&&hasTokenSequence(x.pk,slugKey))))
+  );
+  const tokenNameMatch=(x,minLen=3)=>Boolean(
+    (nameKey&&(sharesLongToken(x.pk,nameKey,minLen)||sharesLongToken(x.fk,nameKey,minLen)))||
+    (slugKey&&(sharesLongToken(x.pk,slugKey,minLen)||sharesLongToken(x.fk,slugKey,minLen)))
+  );
+  const surnameMatch=x=>Boolean(
+    (nameLast&&nameLast.length>=4&&(x.pk===nameLast||x.pkLast===nameLast||x.fkLast===nameLast))||
+    (slugLast&&slugLast.length>=4&&(x.pk===slugLast||x.pkLast===slugLast||x.fkLast===slugLast))
+  );
+
+  // Pass 1: Nome exato + mesma camisa
+  if(passNum===1){
+    if(!shirt)return null;
+    return pickUnique(info.filter(x=>exactNameMatch(x)&&shirtMatches(x)));
+  }
+  // Pass 2: Mesma camisa + correspondência de nome/slug (ex.: "Adrien Rabiot" #12 -> "Rabiot" #12)
+  if(passNum===2){
+    if(!shirt)return null;
+    const sameShirt=info.filter(shirtMatches);
+    return pickUnique(sameShirt.filter(x=>seqNameMatch(x)||tokenNameMatch(x,3)));
+  }
+  // Pass 3: Nome exato sem conflito de camisa
+  if(passNum===3){
+    return pickUnique(info.filter(x=>exactNameMatch(x)&&!shirtConflict(x)));
+  }
+  // Pass 4: Sequência de palavras no nome/slug sem conflito de camisa
+  if(passNum===4){
+    return pickUnique(info.filter(x=>seqNameMatch(x)&&!shirtConflict(x)));
+  }
+  // Pass 5: Nome exato mesmo se o jogador mudou de camisa
+  if(passNum===5){
+    return pickUnique(info.filter(exactNameMatch));
+  }
+  // Pass 6: Sobrenome (último token >= 4 letras) sem conflito de camisa
+  if(passNum===6){
+    return pickUnique(info.filter(x=>!shirtConflict(x)&&surnameMatch(x)));
+  }
+  // Pass 7: Número de camisa único no clube (para apelidos distintos do nome na súmula)
+  if(passNum===7){
+    if(!shirt||isCoach)return null;
+    const byShirt=info.filter(shirtMatches);
+    return byShirt.length===1?byShirt[0].p:null;
+  }
+  return null;
+}
+function matchLineupPerson(entry,clubId,usedIds=new Set()){
+  if(!clubId)return null;
+  const isCoach=entry.tipo==='tecnico';
+  const pool=data.jogadores.filter(p=>
+    p.clube_id===clubId&&
+    (isCoach?p.posicao==='Técnico':p.posicao!=='Técnico')&&
+    !usedIds.has(p.id)
+  );
+  if(!pool.length)return null;
+  const info=buildPlayerMatchInfo(pool);
+  for(let pass=1;pass<=7;pass++){
+    const found=matchPassForEntry(entry,info,pass);
+    if(found)return found;
+  }
+  return null;
+}
+function matchLineupBatch(entries,clubId){
+  const results=new Array(entries.length).fill(null);
+  if(!clubId||!entries.length)return results;
+  const usedIds=new Set();
+  const basePool=data.jogadores.filter(p=>p.clube_id===clubId&&p.posicao!=='Técnico');
+  if(!basePool.length)return results;
+  for(let pass=1;pass<=7;pass++){
+    const info=buildPlayerMatchInfo(basePool.filter(p=>!usedIds.has(p.id)));
+    if(!info.length)break;
+    // Avalia primeiro os candidatos de todas as entradas pendentes neste passe para evitar roubos
+    const proposals=[];
+    for(let i=0;i<entries.length;i++){
+      if(results[i])continue;
+      const candidate=matchPassForEntry(entries[i],info,pass);
+      if(candidate)proposals.push({i,candidate});
+    }
+    const claimCount=new Map();
+    for(const {candidate} of proposals){
+      claimCount.set(candidate.id,(claimCount.get(candidate.id)||0)+1);
+    }
+    for(const {i,candidate} of proposals){
+      if(claimCount.get(candidate.id)===1&&!usedIds.has(candidate.id)){
+        results[i]=candidate;
+        usedIds.add(candidate.id);
+      }
+    }
+  }
+  return results;
+}
+function findPlayerInOtherClub(entry,excludeClubId){
+  const isCoach=entry.tipo==='tecnico';
+  const pool=data.jogadores.filter(p=>
+    p.clube_id!==excludeClubId&&
+    (isCoach?p.posicao==='Técnico':p.posicao!=='Técnico')
+  );
+  if(!pool.length)return null;
+  const info=buildPlayerMatchInfo(pool);
+  for(let pass=1;pass<=5;pass++){
+    const found=matchPassForEntry(entry,info,pass);
+    if(found)return found;
+  }
+  return null;
+}
+function isFirstRound(rodada){return /^(?:rodada\s*)?0*1[ªº°]?$/i.test(String(rodada??'').trim())}
+function formatThousandsInput(input,max=2147483647,maxMessage='Valor acima do limite permitido.'){
+  const raw=input.value, caret=input.selectionStart??raw.length;
+  const digitsBefore=raw.slice(0,caret).replace(/\D/g,'').length;
+  const digits=raw.replace(/\D/g,'');
+  const formatted=digits.replace(/\B(?=(\d{3})+(?!\d))/g,'.');
+  input.value=formatted;
+  let position=0,seen=0;
+  while(position<formatted.length&&seen<digitsBefore){if(/\d/.test(formatted[position]))seen++;position++}
+  if(caret===raw.length)position=formatted.length;
+  input.setSelectionRange(position,position);
+  input.setCustomValidity(digits&&Number(digits)>max?maxMessage:'');
+}
+function formatAttendanceInput(input){formatThousandsInput(input,2147483647,'Informe um público de até 2.147.483.647.')}
+function formatMarketValueInput(input){formatThousandsInput(input,999999999999,'Informe um valor de mercado válido.')}
+function matchClubOptions(campId,excludeId){const camp=get('campeonatos',campId);return options('clubes',x=>x.id!==excludeId&&(!camp||normalizeText(x.pais)===normalizeText(camp.pais)))}
+function stadiumClubOptions(pais){const target=normalizeText(pais);return target?options('clubes',x=>normalizeText(x.pais)===target):[]}
+function stadiumClubIds(stadium){
+  if(!stadium)return [];
+  const ids=[], seen=new Set();
+  const add=id=>{if(id&&!seen.has(id)){seen.add(id);ids.push(id)}};
+  if(stadium.clube_id)add(stadium.clube_id);
+  for(const r of (data.estadio_clubes||[])){
+    if(r.estadio_id===stadium.id)add(r.clube_id);
+  }
+  return ids;
+}
+function stadiumClubsLabel(stadium){
+  const ids=stadiumClubIds(stadium);
+  return ids.length?ids.map(id=>name('clubes',id)).join(', '):'—';
+}
+function stadiumClubsField(key='stadium_club_pick'){
+  return `<div class="stadium-clubs-field" data-stadium-clubs><label>Clubes mandantes${comboBox(key,[],'',true,'Digite para adicionar clube mandante')}</label><div class="stadium-clubs-chips" data-stadium-chips></div></div>`;
+}
+function bindStadiumClubsPicker(root,paisInput,initialClubIds=[],key='stadium_club_pick'){
+  const chipsEl=root.querySelector('[data-stadium-chips]');
+  let selectedIds=[...new Set((initialClubIds||[]).filter(Boolean))];
+  const available=()=>stadiumClubOptions(paisInput.value).filter(c=>!selectedIds.includes(c.id));
+  const renderChips=()=>{
+    if(!chipsEl)return;
+    if(!selectedIds.length){
+      chipsEl.innerHTML='<span class="stadium-clubs-empty">Nenhum clube mandante adicionado. Pesquise acima para adicionar um ou mais clubes.</span>';
+      return;
+    }
+    chipsEl.innerHTML=selectedIds.map(id=>{
+      const club=get('clubes',id);
+      if(!club)return '';
+      return `<span class="club-chip">${img(club)}<span>${esc(club.nome)}</span><button type="button" class="chip-remove" data-remove-stadium-club="${esc(id)}" aria-label="Remover ${esc(club.nome)}">×</button></span>`;
+    }).join('');
+    chipsEl.querySelectorAll('[data-remove-stadium-club]').forEach(btn=>{
+      btn.onclick=()=>{
+        const id=btn.dataset.removeStadiumClub;
+        selectedIds=selectedIds.filter(x=>x!==id);
+        renderChips();
+        clubCombo.validateSelection();
+      };
+    });
+  };
+  const clubCombo=bindCombo(root,key,available,id=>{
+    if(!id)return;
+    if(!selectedIds.includes(id))selectedIds.push(id);
+    clubCombo.clear(false);
+    renderChips();
+    clubCombo.input.focus();
+  },true,{
+    includeAll:false,
+    autoSelectOnBlur:true,
+    emptyText:()=>{
+      if(!normalizeText(paisInput.value))return 'Informe o país primeiro';
+      const all=stadiumClubOptions(paisInput.value);
+      if(!all.length)return 'Nenhum clube cadastrado para este país';
+      if(available().length===0)return 'Todos os clubes deste país já foram adicionados';
+      return 'Nenhum resultado';
+    }
+  });
+  const sync=()=>{
+    const validSet=new Set(stadiumClubOptions(paisInput.value).map(c=>c.id));
+    selectedIds=selectedIds.filter(id=>validSet.has(id));
+    renderChips();
+    clubCombo.validateSelection();
+  };
+  paisInput.addEventListener('input',sync);
+  paisInput.addEventListener('change',sync);
+  sync();
+  return {getIds:()=>selectedIds.slice(),input:clubCombo.input};
+}
+async function syncStadiumClubsInDb(stadiumId,clubIds,wasEdit){
+  if(wasEdit){
+    const delRes=await db.from('estadio_clubes').delete().eq('estadio_id',stadiumId);
+    if(delRes.error){
+      if(isMissingTableError(delRes.error)){
+        if(clubIds.length>1)throw new Error('Execute migration_jogadores_escalacoes.sql no SQL Editor do Supabase para vincular mais de um clube ao mesmo estádio.');
+        return;
+      }
+      throw delRes.error;
+    }
+  }
+  const rowsPayload=clubIds.map(clube_id=>({estadio_id:stadiumId,clube_id}));
+  const insRes=await db.from('estadio_clubes').insert(rowsPayload).select('*');
+  if(insRes.error){
+    if(isMissingTableError(insRes.error)){
+      if(clubIds.length>1)throw new Error('Execute migration_jogadores_escalacoes.sql no SQL Editor do Supabase para vincular mais de um clube ao mesmo estádio.');
+      return;
+    }
+    throw insRes.error;
+  }
+  const savedLinks=insRes.data||rowsPayload;
+  data.estadio_clubes=[...(data.estadio_clubes||[]).filter(r=>r.estadio_id!==stadiumId),...savedLinks];
+}
+function roundClubIds(games,campId,round,gameDate,editId){const key=String(round??'').trim().toLowerCase(),year=String(gameDate??'').slice(0,4);if(!campId||!key||!year)return new Set();return new Set(games.filter(j=>j.id!==editId&&j.campeonato_id===campId&&j.data.slice(0,4)===year&&String(j.rodada).trim().toLowerCase()===key).flatMap(j=>[j.casa_id,j.fora_id]))}
+function gameClubOptions(campId,excludeId,round,gameDate,editId){const blocked=roundClubIds(data.jogos,campId,round,gameDate,editId);return matchClubOptions(campId,excludeId).filter(x=>!blocked.has(x.id))}
+function bindPaste(root, state={get:()=>image,set:v=>{image=v}}, message=notify, {onManualChange=()=>{}}={}){
+  const el=root.querySelector('.paste');
+  let generation=0, loading=false, failedUrl=null, retryFn=null;
+  function draw(){
+    const value=state.get();
+    el.classList.toggle('is-loading',loading&&!value);
+    if(value){
+      el.innerHTML=`<img src="${esc(value)}" alt="Imagem colada" referrerpolicy="no-referrer"><span>Ctrl+V para substituir</span>`;
+    }else if(loading){
+      el.innerHTML='<span>Carregando foto vinculada…</span>';
+    }else if(failedUrl){
+      el.innerHTML=`<div class="paste-fallback"><span>Foto bloqueada pelo site de origem · cole com Ctrl+V ou</span><a class="paste-link" href="${esc(failedUrl)}" target="_blank" rel="noopener noreferrer">Abrir foto</a><button type="button" class="secondary paste-retry">Tentar novamente</button></div>`;
+      el.querySelector('.paste-retry')?.addEventListener('click',e=>{e.stopPropagation();retryFn?.()});
+    }else{
+      el.innerHTML='Clique aqui e cole a imagem (Ctrl+V)';
+    }
+  }
+  draw();
+  el.onpaste=async e=>{
+    e.preventDefault();
+    const file=[...e.clipboardData.items].find(i=>i.type.startsWith('image/'))?.getAsFile();
+    if(!file){message('Copie uma imagem antes de colar.',true);return}
+    const current=++generation;
+    loading=false;failedUrl=null;retryFn=null;
+    onManualChange();
+    try{const webp=await imageBlobToWebp(file);if(current!==generation||!el.isConnected)return;state.set(webp);draw();message('Imagem pronta para salvar.');root.querySelector('button[type="submit"]')?.focus()}
+    catch(e){if(current===generation)message('Não foi possível ler a imagem.',true)}
+  };
+  const clear=(manual=true)=>{generation++;loading=false;failedUrl=null;retryFn=null;state.set(null);if(manual)onManualChange();draw()};
+  const set=(val)=>{generation++;loading=false;failedUrl=null;retryFn=null;state.set(val||null);draw()};
+  const setLoading=(flag)=>{loading=Boolean(flag);if(loading){failedUrl=null;retryFn=null}draw()};
+  const setFailed=(url,onRetry)=>{loading=false;failedUrl=url||null;retryFn=onRetry||null;draw()};
+  root.querySelector('[data-clear-image]').onclick=()=>clear(true);
+  return {draw,clear:()=>clear(false),set,setLoading,setFailed};
+}
+function openStadiumDialog(homeId,campId,onSaved){
+  if(busy||document.querySelector('#stadium-dialog'))return;
+  const home=get('clubes',homeId),camp=get('campeonatos',campId),dialog=document.createElement('dialog');
+  const initialPais=home?.pais??camp?.pais??'',initialClubs=stadiumClubOptions(initialPais),initialClubIds=initialClubs.some(c=>c.id===homeId)?[homeId]:[];
+  dialog.id='stadium-dialog';dialog.setAttribute('aria-labelledby','stadium-dialog-title');
+  dialog.innerHTML=`<div class="dialog-header"><div><h2 id="stadium-dialog-title">Cadastrar estádio</h2><p>Cadastre sem sair do registro da partida.</p></div><button type="button" class="secondary dialog-close" aria-label="Fechar">×</button></div><form><div class="formgrid">${field('Nome','nome')}${field('País','pais',initialPais)}${field('Capacidade','capacidade','','number','min="1" max="2147483647" step="1"')}${stadiumClubsField('dialog_stadium_club_pick')}</div><p>Foto do estádio</p><div class="paste" tabindex="0" role="group" aria-label="Cole a foto do estádio"></div><div class="dialog-message" role="status" hidden></div><div class="actions"><button type="submit">Salvar estádio</button><button type="button" class="secondary" data-clear-image>Remover imagem</button><button type="button" class="secondary" data-cancel-stadium>Cancelar</button></div></form>`;
+  document.body.append(dialog);
+  const form=dialog.querySelector('form'),submit=form.querySelector('[type=submit]'),messageEl=dialog.querySelector('.dialog-message');
+  let photo=null,saving=false,saved=null;
+  const message=(text,error=false)=>{messageEl.textContent=text;messageEl.hidden=!text;messageEl.classList.toggle('error',error)};
+  bindPaste(dialog,{get:()=>photo,set:v=>{photo=v}},message);
+  const clubPicker=bindStadiumClubsPicker(dialog,form.elements.namedItem('pais'),initialClubIds,'dialog_stadium_club_pick');
+  const cancel=()=>{if(!saving)dialog.close()};
+  dialog.querySelector('.dialog-close').onclick=cancel;
+  dialog.querySelector('[data-cancel-stadium]').onclick=cancel;
+  dialog.addEventListener('cancel',e=>{if(saving)e.preventDefault()});
+  dialog.addEventListener('close',()=>{dialog.remove();if(saved)onSaved(saved)},{once:true});
+  form.onsubmit=async e=>{
+    e.preventDefault();if(saving)return;
+    const v=Object.fromEntries(new FormData(form));
+    const clubIds=clubPicker.getIds();
+    const payload={nome:v.nome.trim(),pais:v.pais.trim(),clube_id:clubIds[0]||'',capacidade:Number(v.capacidade),imagem:photo};
+    if(!payload.nome||!payload.pais||!clubIds.length||clubIds.some(id=>!get('clubes',id))||!Number.isInteger(payload.capacidade)||payload.capacidade<1||payload.capacidade>2147483647){message('Preencha nome, país, ao menos um clube cadastrado e capacidade válida.',true);if(!clubIds.length)clubPicker.input.focus();return}
+    const validIds=new Set(stadiumClubOptions(payload.pais).map(c=>c.id));
+    if(clubIds.some(id=>!validIds.has(id))){message('Todos os clubes selecionados precisam pertencer ao país informado.',true);return}
+    saving=true;submit.disabled=true;submit.textContent='Salvando…';dialog.querySelectorAll('button[type=button]').forEach(b=>b.disabled=true);message('');
+    let insertedId=null;
+    try{
+      const {data:row,error}=await db.from('estadios').insert(payload).select('*').single();
+      if(error)throw error;if(!row?.id)throw new Error('O banco não retornou o estádio cadastrado.');
+      insertedId=row.id;
+      await syncStadiumClubsInDb(row.id,clubIds,false);
+      data.estadios=[...data.estadios.filter(s=>s.id!==row.id),row];saved=row;dialog.close();
+    }catch(error){
+      if(insertedId){try{await db.from('estadios').delete().eq('id',insertedId)}catch{}}
+      message(error.code==='23505'?'Esse estádio já está cadastrado para o clube.':error.message||'Não foi possível salvar o estádio.',true);
+    }
+    finally{saving=false;submit.disabled=false;submit.textContent='Salvar estádio';dialog.querySelectorAll('button[type=button]').forEach(b=>b.disabled=false)}
+  };
+  dialog.showModal();form.elements.namedItem('nome').focus();
+}
+
+function openPlayerDialog(defaultClubId,onSaved,prefill={}){
+  if(busy||document.querySelector('#player-dialog'))return;
+  const clubs=options('clubes'),clubId=clubs.some(c=>c.id===defaultClubId)?defaultClubId:'';
+  const initNome=prefill?.nome_popular||'';
+  const initPos=PLAYER_POSITIONS.includes(prefill?.posicao)?prefill.posicao:'';
+  const initShirt=prefill?.numero_camisa??'';
+  const safeUrl=prefill?.url&&/^https?:\/\/\S+$/i.test(prefill.url)?prefill.url:'';
+  const dialog=document.createElement('dialog');
+  dialog.id='player-dialog';dialog.setAttribute('aria-labelledby','player-dialog-title');
+  dialog.innerHTML=`<div class="dialog-header"><div><h2 id="player-dialog-title">${initPos==='Técnico'?'Cadastrar técnico':'Cadastrar jogador'}</h2><p>Cadastre sem sair do registro da partida.${safeUrl?` <a class="paste-link" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Abrir perfil ↗</a>`:''}</p></div><button type="button" class="secondary dialog-close" aria-label="Fechar">×</button></div><form>${quickPasteMarkup()}<div class="formgrid">${field('Nome popular','nome_popular',initNome)}${field('Nome completo','nome_completo','','text','',false)}${positionSelect(initPos)}${field('Data de nascimento','data_nascimento','','date','',false)}${field('Nacionalidade','nacionalidade','','text','',false)}${field('Valor de mercado (€)','valor_mercado','','text','inputmode="numeric" autocomplete="off" placeholder="20.000.000" pattern="[0-9.]+"',false)}${combo('Clube','clube_id',clubs,clubId,false,'Digite para pesquisar')}${shirtNumberField(initShirt)}</div><p>Foto do jogador</p><div class="paste" tabindex="0" role="group" aria-label="Cole a foto do jogador"></div><div class="dialog-message" role="status" hidden></div><div class="actions"><button type="submit">Salvar jogador</button><button type="button" class="secondary" data-clear-image>Remover imagem</button><button type="button" class="secondary" data-cancel-player>Cancelar</button></div></form>`;
+  document.body.append(dialog);
+  const form=dialog.querySelector('form'),submit=form.querySelector('[type=submit]'),messageEl=dialog.querySelector('.dialog-message'),valueInput=form.elements.namedItem('valor_mercado');
+  valueInput.addEventListener('input',()=>formatMarketValueInput(valueInput));
+  let photo=null,saving=false,saved=null;
+  const message=(text,error=false)=>{messageEl.textContent=text;messageEl.hidden=!text;messageEl.classList.toggle('error',error)};
+  bindPaste(dialog,{get:()=>photo,set:v=>{photo=v}},message);
+  const clubCombo=bindCombo(dialog,'clube_id',()=>options('clubes'),()=>{},false,{includeAll:false,autoSelectOnBlur:true});
+  bindQuickPlayerPaste(form,{message});
+  const cancel=()=>{if(!saving)dialog.close()};
+  dialog.querySelector('.dialog-close').onclick=cancel;
+  dialog.querySelector('[data-cancel-player]').onclick=cancel;
+  dialog.addEventListener('cancel',e=>{if(saving)e.preventDefault()});
+  dialog.addEventListener('close',()=>{dialog.remove();if(saved)onSaved(saved)},{once:true});
+  form.onsubmit=async e=>{
+    e.preventDefault();if(saving)return;
+    const v=Object.fromEntries(new FormData(form));
+    const valorDigits=String(v.valor_mercado??'').replace(/\./g,'');
+    const valorNum=valorDigits===''?null:Number(valorDigits);
+    const shirtRaw=String(v.numero_camisa??'').trim();
+    const shirtNum=shirtRaw===''?null:Number(shirtRaw);
+    const clubeId=v.clube_id||null;
+    const payload={nome_popular:v.nome_popular.trim(),nome_completo:v.nome_completo.trim()||null,posicao:v.posicao,data_nascimento:v.data_nascimento||null,nacionalidade:v.nacionalidade.trim()||null,valor_mercado:valorNum,clube_id:clubeId,numero_camisa:shirtNum,imagem:photo};
+    if(!payload.nome_popular||!PLAYER_POSITIONS.includes(payload.posicao)){
+      message('Preencha nome popular e posição.',true);
+      return;
+    }
+    if(valorNum!==null&&(!Number.isInteger(valorNum)||valorNum<0)){
+      message('Informe um valor de mercado válido em euros.',true);
+      return;
+    }
+    if(!clubeId||!get('clubes',clubeId)){
+      message('Selecione um clube cadastrado.',true);
+      clubCombo.input.focus();
+      return;
+    }
+    if(shirtNum!==null&&(!Number.isInteger(shirtNum)||shirtNum<1||shirtNum>999)){
+      message('Informe um número de camisa válido.',true);
+      return;
+    }
+    const dup=findDuplicatePlayerInClub(payload);
+    if(dup){
+      message(`O jogador "${dup.nome_completo}" (${date(dup.data_nascimento)}) já está cadastrado no clube ${name('clubes',payload.clube_id)}.`,true);
+      return;
+    }
+    saving=true;submit.disabled=true;submit.textContent='Salvando…';dialog.querySelectorAll('button[type=button]').forEach(b=>b.disabled=true);message('');
+    try{
+      const {data:row,error}=await db.from('jogadores').insert(payload).select('*').single();
+      if(error)throw error;
+      if(!row?.id)throw new Error('O banco não retornou o jogador cadastrado.');
+      data.jogadores=[...data.jogadores.filter(p=>p.id!==row.id),row];
+      saved=row;
+      dialog.close();
+    }catch(error){
+      message(isMissingTableError(error)?'Execute migration_jogadores_escalacoes.sql no Supabase antes de cadastrar jogadores.':error.code==='23505'?'Esse jogador já está cadastrado neste clube.':(error.message||'Não foi possível salvar o jogador.'),true);
+    }finally{
+      saving=false;submit.disabled=false;submit.textContent='Salvar jogador';dialog.querySelectorAll('button[type=button]').forEach(b=>b.disabled=false);
+    }
+  };
+  dialog.showModal();(form.querySelector('[data-quick-paste]')||form.elements.namedItem('nome_popular')).focus();
+}
+
+function openBulkPlayerEditDialog(selectedIds,onSaved){
+  if(busy||document.querySelector('#bulk-player-dialog'))return;
+  const players=[...selectedIds]
+    .map(id=>get('jogadores',id))
+    .filter(p=>p&&!p._pending)
+    .sort((a,b)=>a.nome_popular.localeCompare(b.nome_popular,'pt-BR'));
+  if(!players.length){
+    notify('Selecione ao menos um jogador salvo para editar em massa.',true);
+    return;
+  }
+  const clubs=options('clubes');
+  const dialog=document.createElement('dialog');
+  dialog.id='bulk-player-dialog';
+  dialog.setAttribute('aria-labelledby','bulk-player-dialog-title');
+  dialog.innerHTML=`
+    <div class="dialog-header">
+      <div>
+        <h2 id="bulk-player-dialog-title">Edição em massa de jogadores</h2>
+        <p>Altere somente a posição e/ou o clube dos jogadores selecionados. Deixe um campo sem alteração para manter o valor atual.</p>
+      </div>
+      <button type="button" class="secondary dialog-close" aria-label="Fechar">×</button>
+    </div>
+    <form>
+      <div class="bulk-section">
+        <div class="bulk-section-head">
+          <span>Jogadores selecionados (<span data-bulk-player-count>${players.length}</span>)</span>
+          <label class="no-club-check"><input type="checkbox" data-bulk-toggle-all checked><span>Todos</span></label>
+        </div>
+        <div class="no-club-list">
+          ${players.map(p=>`<label class="no-club-chip"><input type="checkbox" data-bulk-player-id="${esc(p.id)}" checked><span><strong>${esc(p.nome_popular)}</strong>${p.posicao?` · ${esc(p.posicao)}`:''} · ${esc(p.clube_id?name('clubes',p.clube_id):'Sem clube')}</span></label>`).join('')}
+        </div>
+      </div>
+      <div class="formgrid">
+        <label>Posição
+          <select name="posicao">
+            <option value="">Manter posição atual (não alterar)</option>
+            ${PLAYER_POSITIONS.map(pos=>`<option value="${esc(pos)}">${esc(pos)}</option>`).join('')}
+          </select>
+        </label>
+        ${combo('Clube','bulk_clube_id',clubs,'',true,'Manter clube atual (não alterar)')}
+      </div>
+      <div class="bulk-preview" data-bulk-preview></div>
+      <div class="dialog-message" role="status" hidden></div>
+      <div class="actions">
+        <button type="submit">Aplicar alterações (${players.length})</button>
+        <button type="button" class="secondary" data-cancel-bulk>Cancelar</button>
+      </div>
+    </form>
+  `;
+  document.body.append(dialog);
+  const form=dialog.querySelector('form');
+  const submit=form.querySelector('[type=submit]');
+  const messageEl=dialog.querySelector('.dialog-message');
+  const previewEl=dialog.querySelector('[data-bulk-preview]');
+  const countEl=dialog.querySelector('[data-bulk-player-count]');
+  const toggleAll=dialog.querySelector('[data-bulk-toggle-all]');
+  const checks=[...dialog.querySelectorAll('[data-bulk-player-id]')];
+  const posSelect=form.elements.namedItem('posicao');
+  let saving=false, result=null;
+  const message=(text,error=false)=>{messageEl.textContent=text;messageEl.hidden=!text;messageEl.classList.toggle('error',error)};
+  const syncPreview=()=>{
+    const activeCount=checks.filter(c=>c.checked).length;
+    countEl.textContent=String(activeCount);
+    toggleAll.checked=activeCount===checks.length;
+    toggleAll.indeterminate=activeCount>0&&activeCount<checks.length;
+    if(!saving){
+      submit.textContent=`Aplicar alterações (${activeCount})`;
+      submit.disabled=activeCount===0;
+    }
+    const newPos=posSelect.value.trim();
+    const newClubId=clubCombo.hidden.value.trim();
+    const parts=[];
+    if(newPos)parts.push(`Posição → <strong>${esc(newPos)}</strong>`);
+    if(newClubId)parts.push(`Clube → <strong>${esc(name('clubes',newClubId))}</strong>`);
+    if(!parts.length){
+      previewEl.classList.remove('has-changes');
+      previewEl.textContent='Selecione uma nova posição e/ou um novo clube para aplicar.';
+    }else{
+      previewEl.classList.add('has-changes');
+      previewEl.innerHTML=`Será aplicado em <strong>${activeCount}</strong> ${activeCount===1?'jogador':'jogadores'}: ${parts.join(' · ')}`;
+    }
+  };
+  const clubCombo=bindCombo(dialog,'bulk_clube_id',()=>options('clubes'),syncPreview,true,{
+    allLabel:'Manter clube atual (não alterar)',
+    autoSelectOnBlur:true,
+    onClear:syncPreview
+  });
+  posSelect.addEventListener('change',syncPreview);
+  toggleAll.onchange=()=>{checks.forEach(c=>{c.checked=toggleAll.checked});syncPreview()};
+  checks.forEach(c=>{c.onchange=syncPreview});
+  syncPreview();
+  const cancel=()=>{if(!saving)dialog.close()};
+  dialog.querySelector('.dialog-close').onclick=cancel;
+  dialog.querySelector('[data-cancel-bulk]').onclick=cancel;
+  dialog.addEventListener('cancel',e=>{if(saving)e.preventDefault()});
+  dialog.addEventListener('close',()=>{dialog.remove();if(result)onSaved(result)},{once:true});
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(saving)return;
+    const activeIds=checks.filter(c=>c.checked).map(c=>c.dataset.bulkPlayerId);
+    if(!activeIds.length){
+      message('Selecione ao menos um jogador para aplicar a edição em massa.',true);
+      return;
+    }
+    const newPos=posSelect.value.trim();
+    const clubText=clubCombo.input.value.trim();
+    const newClubId=clubCombo.hidden.value.trim();
+    if(clubText&&!newClubId){
+      message('Selecione um clube da lista ou deixe o campo em branco para manter o clube atual.',true);
+      clubCombo.input.focus();
+      return;
+    }
+    if(newPos&&!PLAYER_POSITIONS.includes(newPos)){
+      message('Selecione uma posição válida.',true);
+      posSelect.focus();
+      return;
+    }
+    if(newClubId&&!get('clubes',newClubId)){
+      message('Selecione um clube cadastrado.',true);
+      clubCombo.input.focus();
+      return;
+    }
+    if(!newPos&&!newClubId){
+      message('Selecione ao menos a nova posição ou o novo clube para aplicar a edição em massa.',true);
+      posSelect.focus();
+      return;
+    }
+    const updatePayload={};
+    if(newPos)updatePayload.posicao=newPos;
+    if(newClubId)updatePayload.clube_id=newClubId;
+
+    let validIds=[];
+    const skippedDups=[];
+    if(newClubId){
+      const seenKeys=new Set();
+      for(const id of activeIds){
+        const pl=get('jogadores',id);
+        if(!pl)continue;
+        const fullName=normalizeText(pl.nome_completo).replace(/\s+/g,' ');
+        const dob=String(pl.data_nascimento??'').trim();
+        const batchKey=fullName&&dob?`${fullName}|${dob}`:'';
+        const dup=findDuplicatePlayerInClub({nome_completo:pl.nome_completo,data_nascimento:pl.data_nascimento,clube_id:newClubId},pl.id);
+        if(dup||(batchKey&&seenKeys.has(batchKey))){
+          skippedDups.push(pl.nome_popular);
+        }else{
+          if(batchKey)seenKeys.add(batchKey);
+          validIds.push(id);
+        }
+      }
+      if(!validIds.length){
+        message(`Todos os jogadores selecionados já estão cadastrados no clube ${name('clubes',newClubId)}.`,true);
+        return;
+      }
+    }else{
+      validIds=activeIds.filter(id=>Boolean(get('jogadores',id)));
+    }
+    if(!validIds.length){
+      message('Nenhum jogador válido encontrado para atualizar.',true);
+      return;
+    }
+
+    saving=true;
+    submit.disabled=true;
+    submit.textContent='Salvando…';
+    dialog.querySelectorAll('button[type=button]').forEach(b=>b.disabled=true);
+    message('');
+    try{
+      const updatedRows=[];
+      for(let i=0;i<validIds.length;i+=50){
+        const chunk=validIds.slice(i,i+50);
+        const {data:rows,error}=await db.from('jogadores').update(updatePayload).in('id',chunk).select('*');
+        if(error)throw error;
+        if(rows?.length)updatedRows.push(...rows);
+      }
+      const byId=new Map(updatedRows.map(r=>[r.id,r]));
+      data.jogadores=data.jogadores.map(p=>byId.get(p.id)||p);
+      result={updatedIds:validIds,updatedCount:validIds.length,skippedDups,updatePayload};
+      dialog.close();
+    }catch(err){
+      const msg=isMissingTableError(err)
+        ?'Execute migration_jogadores_escalacoes.sql no SQL Editor do Supabase antes de salvar.'
+        :err.code==='23505'
+          ?'Um ou mais jogadores selecionados já estão cadastrados no clube escolhido.'
+          :(err.message||'Não foi possível aplicar a edição em massa.');
+      message(msg,true);
+    }finally{
+      saving=false;
+      if(!result){
+        dialog.querySelectorAll('button[type=button]').forEach(b=>b.disabled=false);
+        syncPreview();
+      }
+    }
+  };
+  dialog.showModal();
+  posSelect.focus();
+}
+
+async function save(t,payload,extra=null){
+  if(page==='cadastros'&&t==='jogadores'&&!edit){
+    saveNewPlayerInstant(payload);
+    return;
+  }
+  if(busy)return;
+  busy=true;
+  const submitBtn=content.querySelector('form button[type="submit"]');
+  const prevBtnText=submitBtn?.textContent;
+  if(submitBtn){submitBtn.disabled=true;submitBtn.textContent='Salvando…'}
+  const wasEdit=Boolean(edit);
+  let insertedStadiumId=null;
+  try{
+    const query=edit?db.from(t).update(payload).eq('id',edit).select('*').single():db.from(t).insert(payload).select('*').single();
+    const {data:row,error}=await query;
+    if(error)throw error;
+    if(t==='estadios'&&row?.id&&extra?.clubIds?.length){
+      if(!wasEdit)insertedStadiumId=row.id;
+      await syncStadiumClubsInDb(row.id,extra.clubIds,wasEdit);
+    }
+    edit=null;image=null;
+    if(row?.id){
+      data[t]=wasEdit?data[t].map(r=>r.id===row.id?row:r):[...data[t].filter(r=>r.id!==row.id),row];
+    }else{
+      await load();
+    }
+    render();
+    notify('Registro salvo com sucesso.');
+    if(page==='cadastros'&&(t==='clubes'||t==='estadios'))content.querySelector('form input[name="nome"]')?.focus();
+    else if(page==='cadastros'&&t==='jogadores')(content.querySelector('form [data-quick-paste]')||content.querySelector('form input[name="nome_popular"]'))?.focus();
+  }catch(e){
+    if(insertedStadiumId){try{await db.from('estadios').delete().eq('id',insertedStadiumId)}catch{}}
+    if(submitBtn?.isConnected){submitBtn.disabled=false;submitBtn.textContent=prevBtnText}
+    notify(isMissingTableError(e)?'Execute migration_jogadores_escalacoes.sql no SQL Editor do Supabase antes de salvar.':e.code==='23505'&&t==='jogadores'?'Esse jogador já está cadastrado neste clube.':e.message,true);
+  }finally{busy=false}
+}
+async function remove(t,id){if(!confirm('Excluir este registro?'))return;try{const {error}=await db.from(t).delete().eq('id',id);if(error)throw error;await load();edit=null;image=null;render();notify('Registro excluído.')}catch(e){notify('Não foi possível excluir. Verifique se há registros relacionados. '+e.message,true)}}
+function bindActions(p,t){p.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{edit=b.dataset.edit;image=get(t,edit)?.imagem??null;if(t==='jogos')jogosView='form';render();window.scrollTo({top:0,behavior:'smooth'})});p.querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>remove(t,b.dataset.delete))}
+const actions=x=>`<button class="secondary" data-edit="${esc(x.id)}">Editar</button> <button class="secondary" data-delete="${esc(x.id)}">Excluir</button>`;
+function readCadastroPins(){try{const raw=JSON.parse(localStorage.getItem('pd-cadastro-pins:'+user?.id)||'{}');return {clubes:typeof raw.clubes==='string'?raw.clubes.trim():'',estadios:typeof raw.estadios==='string'?raw.estadios.trim():'',jogadores_clube:typeof raw.jogadores_clube==='string'&&get('clubes',raw.jogadores_clube)?raw.jogadores_clube:'',jogadores_posicao:typeof raw.jogadores_posicao==='string'&&PLAYER_POSITIONS.includes(raw.jogadores_posicao)?raw.jogadores_posicao:''}}catch{return {clubes:'',estadios:'',jogadores_clube:'',jogadores_posicao:''}}}
+function storeCadastroPins(pins){localStorage.setItem('pd-cadastro-pins:'+user?.id,JSON.stringify(pins))}
+function cadastros(){
+  content.innerHTML='';
+  tabs([['campeonatos','Campeonatos'],['clubes','Clubes'],['estadios','Estádios'],['jogadores','Jogadores']],reg,v=>{reg=v;edit=null;image=null;selectedPlayerIds.clear();lastSelectedPlayerId=null;render()});
+  const player=reg==='jogadores', stadium=reg==='estadios';
+  const canPinPais=!edit&&(reg==='clubes'||reg==='estadios');
+  const canPinPlayer=!edit&&player;
+  const pins=(canPinPais||canPinPlayer)?readCadastroPins():null;
+  const x=get(reg,edit)||(canPinPais?{pais:pins[reg]}:canPinPlayer?{clube_id:pins.jogadores_clube,posicao:pins.jogadores_posicao}:{});
+  const label=player?'Foto do jogador':stadium?'Foto do estádio':reg==='clubes'?'Escudo':'Logo';
+  if(player){
+    const clubs=options('clubes');
+    const posMarkup=canPinPlayer?pinField(positionSelect(x.posicao),'posicao'):positionSelect(x.posicao);
+    const clubMarkup=canPinPlayer?pinField(combo('Clube','clube_id',clubs,x.clube_id,false,'Digite para pesquisar'),'clube_id'):combo('Clube','clube_id',clubs,x.clube_id,false,'Digite para pesquisar');
+    const p=panel(`<h2>${edit?'Editar jogador':'Novo jogador'}</h2><form>${quickPasteMarkup({multi:!edit})}<div class="formgrid">${field('Nome popular','nome_popular',x.nome_popular)}${field('Nome completo','nome_completo',x.nome_completo,'text','',false)}${posMarkup}${field('Data de nascimento','data_nascimento',x.data_nascimento,'date','',false)}${field('Nacionalidade','nacionalidade',x.nacionalidade,'text','',false)}${field('Valor de mercado (€)','valor_mercado',x.valor_mercado==null?'':fmt(x.valor_mercado),'text','inputmode="numeric" autocomplete="off" placeholder="20.000.000" pattern="[0-9.]+"',false)}${clubMarkup}${shirtNumberField(x.numero_camisa)}</div><p>${label}</p><div class="paste" tabindex="0" role="group" aria-label="Cole a imagem"></div><div class="actions"><button type="submit">Salvar</button><button type="button" class="secondary" data-clear-image>Remover imagem</button>${edit?'<button type="button" class="secondary" data-cancel>Cancelar</button>':''}</div></form>`);
+    const form=p.querySelector('form'), valueInput=form.elements.namedItem('valor_mercado'), posSelect=form.elements.namedItem('posicao');
+    valueInput.addEventListener('input',()=>formatMarketValueInput(valueInput));
+    let quickPaste=null;
+    const pasteCtrl=bindPaste(p,undefined,notify,{onManualChange:()=>quickPaste?.cancelAutoPhoto?.()});
+    const clubCombo=bindCombo(p,'clube_id',()=>options('clubes'),()=>{},false,{includeAll:false,autoSelectOnBlur:true});
+    quickPaste=bindQuickPlayerPaste(form,{multi:!edit,isPosPinned:()=>Boolean(canPinPlayer&&pins.jogadores_posicao),getPinnedPos:()=>canPinPlayer?(pins.jogadores_posicao||''):'',onClearImage:()=>pasteCtrl.clear(),onSetImage:v=>pasteCtrl.set(v),onLoadingImage:f=>pasteCtrl.setLoading(f),onFailedPhoto:(u,retry)=>pasteCtrl.setFailed(u,retry),hasImage:()=>Boolean(image),onAutoSave:payload=>saveNewPlayerInstant(payload,{auto:true})});
+    if(canPinPlayer){
+      const clubBtn=p.querySelector('[data-pin="clube_id"]');
+      const refreshClubPin=()=>{
+        const fixed=Boolean(pins.jogadores_clube);
+        clubCombo.input.readOnly=fixed;
+        if(fixed)clubCombo.input.tabIndex=-1;else clubCombo.input.removeAttribute('tabindex');
+        clubBtn.setAttribute('aria-pressed',String(fixed));
+        clubBtn.textContent=fixed?'Fixado · soltar':'Fixar';
+        clubBtn.title=fixed?'Desafixar para alterar o clube':'Manter o clube nos próximos jogadores';
+        if(fixed)p.querySelector('[data-key="clube_id"] .combo-options').hidden=true;
+      };
+      clubBtn.onclick=()=>{
+        if(pins.jogadores_clube){pins.jogadores_clube=''}
+        else{
+          const value=clubCombo.hidden.value;
+          if(!value){notify('Selecione um clube antes de fixar.',true);return}
+          pins.jogadores_clube=value;
+        }
+        try{storeCadastroPins(pins)}catch(e){notify('Não foi possível guardar a fixação neste navegador.',true)}
+        refreshClubPin();
+      };
+      refreshClubPin();
+
+      const posBtn=p.querySelector('[data-pin="posicao"]');
+      const refreshPosPin=()=>{
+        const fixed=Boolean(pins.jogadores_posicao);
+        posSelect.disabled=fixed;
+        if(fixed)posSelect.tabIndex=-1;else posSelect.removeAttribute('tabindex');
+        posBtn.setAttribute('aria-pressed',String(fixed));
+        posBtn.textContent=fixed?'Fixado · soltar':'Fixar';
+        posBtn.title=fixed?'Desafixar para alterar a posição':'Manter a posição nos próximos jogadores';
+      };
+      posBtn.onclick=()=>{
+        if(pins.jogadores_posicao){pins.jogadores_posicao=''}
+        else{
+          const value=posSelect.value;
+          if(!value){notify('Selecione uma posição antes de fixar.',true);return}
+          pins.jogadores_posicao=value;
+        }
+        try{storeCadastroPins(pins)}catch(e){notify('Não foi possível guardar a fixação neste navegador.',true)}
+        refreshPosPin();
+      };
+      refreshPosPin();
+    }
+    if(pendingFormRestore){
+      const restored=pendingFormRestore;
+      pendingFormRestore=null;
+      form.elements.namedItem('nome_popular').value=restored.nome_popular||'';
+      form.elements.namedItem('nome_completo').value=restored.nome_completo||'';
+      if(!(canPinPlayer&&pins.jogadores_posicao))posSelect.value=restored.posicao||'';
+      form.elements.namedItem('data_nascimento').value=restored.data_nascimento||'';
+      form.elements.namedItem('nacionalidade').value=restored.nacionalidade||'';
+      valueInput.value=restored.valor_mercado==null?'':fmt(restored.valor_mercado);
+      form.elements.namedItem('numero_camisa').value=restored.numero_camisa??'';
+      if(!(canPinPlayer&&pins.jogadores_clube)){
+        const restoredClub=clubs.find(c=>c.id===restored.clube_id);
+        if(restoredClub)clubCombo.choose(restoredClub,false);
+        else clubCombo.clear(false);
+      }
+      quickPaste?.syncProgress();
+      form.querySelector('button[type="submit"]')?.focus();
+    }else if(!edit&&playerQueue?.items?.length){
+      const prefix=playerQueueSavedPrefix;
+      playerQueueSavedPrefix='';
+      quickPaste?.loadCurrentQueueItem({prefix});
+    }
+    p.querySelector('[data-cancel]')?.addEventListener('click',()=>{edit=null;image=null;render()});
+    form.onsubmit=e=>{
+      e.preventDefault();
+      const f=Object.fromEntries(new FormData(e.target));
+      const valorDigits=String(f.valor_mercado??'').replace(/\./g,'');
+      const valorNum=valorDigits===''?null:Number(valorDigits);
+      const shirtRaw=String(f.numero_camisa??'').trim();
+      const shirtNum=shirtRaw===''?null:Number(shirtRaw);
+      const posicao=(canPinPlayer&&pins.jogadores_posicao)?pins.jogadores_posicao:f.posicao;
+      const clubeId=f.clube_id||null;
+      const payload={nome_popular:f.nome_popular.trim(),nome_completo:f.nome_completo.trim()||null,posicao,data_nascimento:f.data_nascimento||null,nacionalidade:f.nacionalidade.trim()||null,valor_mercado:valorNum,clube_id:clubeId,numero_camisa:shirtNum,imagem:image};
+      if(!payload.nome_popular||!PLAYER_POSITIONS.includes(payload.posicao))return notify('Preencha nome popular e posição.',true);
+      if(valorNum!==null&&(!Number.isInteger(valorNum)||valorNum<0))return notify('Informe um valor de mercado válido em euros.',true);
+      if(!clubeId||!get('clubes',clubeId)){clubCombo.input.focus();return notify('Selecione um clube cadastrado.',true)}
+      if(shirtNum!==null&&(!Number.isInteger(shirtNum)||shirtNum<1||shirtNum>999))return notify('Informe um número de camisa válido.',true);
+      const dup=findDuplicatePlayerInClub(payload,edit);
+      if(dup)return notify(`O jogador "${dup.nome_completo}" (${date(dup.data_nascimento)}) já está cadastrado no clube ${name('clubes',payload.clube_id)}.`,true);
+      save('jogadores',payload);
+    };
+    const noClubSlot=document.createElement('div');
+    content.append(noClubSlot);
+    const renderNoClubPanel=()=>{
+      const orphans=data.jogadores
+        .filter(j=>!j.clube_id&&!j._pending)
+        .sort((a,b)=>(Date.parse(b.created_at||'')||0)-(Date.parse(a.created_at||'')||0));
+      if(!orphans.length){noClubSlot.innerHTML='';return}
+      noClubSlot.innerHTML=`<div class="panel no-club-panel"><div class="no-club-head"><div><h2>Jogadores sem clube (${orphans.length})</h2><p>Selecione o clube e os jogadores para vincular de uma só vez.</p></div><div class="no-club-controls"><div class="no-club-combo">${combo('Clube','bulk_assign_club',clubs,'',false,'Digite para pesquisar')}</div><button type="button" data-bulk-assign>Atribuir clube (<span data-selected-count>${orphans.length}</span>)</button></div></div><div class="no-club-toolbar"><label class="no-club-check"><input type="checkbox" data-toggle-all checked><span>Selecionar todos</span></label></div><div class="no-club-list">${orphans.map(j=>`<label class="no-club-chip"><input type="checkbox" data-orphan-id="${esc(j.id)}" checked><span><strong>${esc(j.nome_popular)}</strong>${j.posicao?` · ${esc(j.posicao)}`:''}${j.numero_camisa!=null?` #${esc(j.numero_camisa)}`:''}</span></label>`).join('')}</div></div>`;
+      const box=noClubSlot.querySelector('.no-club-panel');
+      const bulkClubCombo=bindCombo(box,'bulk_assign_club',()=>options('clubes'),()=>{},false,{includeAll:false,autoSelectOnBlur:true});
+      const toggleAll=box.querySelector('[data-toggle-all]');
+      const checks=[...box.querySelectorAll('[data-orphan-id]')];
+      const countEl=box.querySelector('[data-selected-count]');
+      const assignBtn=box.querySelector('[data-bulk-assign]');
+      const syncCount=()=>{
+        const n=checks.filter(c=>c.checked).length;
+        countEl.textContent=String(n);
+        assignBtn.disabled=n===0;
+        toggleAll.checked=n===checks.length;
+        toggleAll.indeterminate=n>0&&n<checks.length;
+      };
+      toggleAll.onchange=()=>{checks.forEach(c=>{c.checked=toggleAll.checked});syncCount()};
+      checks.forEach(c=>{c.onchange=syncCount});
+      assignBtn.onclick=async()=>{
+        const clubId=bulkClubCombo.hidden.value;
+        if(!clubId||!get('clubes',clubId)){notify('Selecione o clube para atribuir aos jogadores.',true);bulkClubCombo.input.focus();return}
+        const selectedIds=checks.filter(c=>c.checked).map(c=>c.dataset.orphanId);
+        if(!selectedIds.length)return;
+        const validIds=[], skippedDups=[];
+        for(const id of selectedIds){
+          const pl=get('jogadores',id);
+          if(!pl)continue;
+          const dup=findDuplicatePlayerInClub({nome_completo:pl.nome_completo,data_nascimento:pl.data_nascimento,clube_id:clubId},pl.id);
+          if(dup)skippedDups.push(pl.nome_popular);
+          else validIds.push(id);
+        }
+        if(!validIds.length){
+          notify(`Todos os jogadores selecionados já estão cadastrados no clube ${name('clubes',clubId)}.`,true);
+          return;
+        }
+        assignBtn.disabled=true;
+        assignBtn.textContent='Atualizando…';
+        try{
+          const {data:updated,error}=await db.from('jogadores').update({clube_id:clubId}).in('id',validIds).select('*');
+          if(error)throw error;
+          const byId=new Map((updated||[]).map(r=>[r.id,r]));
+          data.jogadores=data.jogadores.map(p=>byId.get(p.id)||p);
+          renderNoClubPanel();
+          renderPlayersTable();
+          const clubLabel=name('clubes',clubId);
+          const dupNote=skippedDups.length?` (${skippedDups.length} ignorado(s) por já existirem no clube: ${skippedDups.join(', ')})`:'';
+          notify(`${validIds.length} ${validIds.length===1?'jogador vinculado':'jogadores vinculados'} ao clube ${clubLabel}.${dupNote}`,Boolean(skippedDups.length));
+        }catch(err){
+          assignBtn.disabled=false;
+          assignBtn.innerHTML=`Atribuir clube (<span data-selected-count>${selectedIds.length}</span>)`;
+          notify(err.message||'Não foi possível atualizar o clube dos jogadores.',true);
+        }
+      };
+    };
+    renderNoClubPanel();
+    if(playerClubFilter&&!clubs.some(c=>c.id===playerClubFilter))playerClubFilter='';
+    const filterBar=document.createElement('div');
+    filterBar.className='filters';
+    filterBar.innerHTML=combo('Filtrar por clube','player_filter_club',clubs,playerClubFilter,true)+'<button type="button" class="secondary" id="clear-player-filter">Limpar filtro</button>';
+    content.append(filterBar);
+    const bulkBarSlot=document.createElement('div');
+    bulkBarSlot.className='bulk-bar';
+    bulkBarSlot.setAttribute('role','region');
+    bulkBarSlot.setAttribute('aria-label','Edição em massa de jogadores');
+    bulkBarSlot.hidden=true;
+    content.append(bulkBarSlot);
+    const pruneSelectedPlayers=()=>{
+      const validSet=new Set(data.jogadores.filter(j=>!j._pending).map(j=>j.id));
+      for(const id of [...selectedPlayerIds]){
+        if(!validSet.has(id))selectedPlayerIds.delete(id);
+      }
+      if(lastSelectedPlayerId&&!validSet.has(lastSelectedPlayerId))lastSelectedPlayerId=null;
+    };
+    const handleBulkSaved=res=>{
+      selectedPlayerIds.clear();
+      lastSelectedPlayerId=null;
+      const changes=[];
+      if(res.updatePayload.posicao)changes.push(`Posição: ${res.updatePayload.posicao}`);
+      if(res.updatePayload.clube_id)changes.push(`Clube: ${name('clubes',res.updatePayload.clube_id)}`);
+      const dupNote=res.skippedDups.length?` (${res.skippedDups.length} ignorado(s) por já existirem no clube: ${res.skippedDups.join(', ')})`:'';
+      const msg=`${res.updatedCount} ${res.updatedCount===1?'jogador atualizado':'jogadores atualizados'} (${changes.join(' · ')}).${dupNote}`;
+      if(edit&&res.updatedIds.includes(edit)){
+        edit=null;image=null;
+        render();
+      }else{
+        renderNoClubPanel();
+        renderPlayersTable();
+      }
+      notify(msg,Boolean(res.skippedDups.length));
+    };
+    const renderBulkBar=(visibleSelectableIds=[])=>{
+      const totalSelected=selectedPlayerIds.size;
+      if(!totalSelected){
+        bulkBarSlot.hidden=true;
+        bulkBarSlot.innerHTML='';
+        return;
+      }
+      const visibleSet=new Set(visibleSelectableIds);
+      const hiddenCount=[...selectedPlayerIds].filter(id=>!visibleSet.has(id)).length;
+      bulkBarSlot.hidden=false;
+      bulkBarSlot.innerHTML=`<div class="bulk-bar-info"><strong>${totalSelected} ${totalSelected===1?'jogador selecionado':'jogadores selecionados'}</strong>${hiddenCount?`<span class="bulk-bar-sub">(${hiddenCount} fora do filtro atual)</span>`:''}</div><div class="bulk-bar-actions"><button type="button" data-open-bulk-edit>Editar em massa</button><button type="button" class="secondary" data-clear-bulk-selection>Limpar seleção</button></div>`;
+      bulkBarSlot.querySelector('[data-open-bulk-edit]').onclick=()=>openBulkPlayerEditDialog(selectedPlayerIds,handleBulkSaved);
+      bulkBarSlot.querySelector('[data-clear-bulk-selection]').onclick=()=>{
+        selectedPlayerIds.clear();
+        lastSelectedPlayerId=null;
+        const tp=content.querySelector('#players-table');
+        if(tp){
+          tp.querySelectorAll('[data-select-player]').forEach(chk=>{chk.checked=false;chk.closest('tr')?.classList.remove('is-selected')});
+          const headChk=tp.querySelector('[data-select-all-players]');
+          if(headChk){headChk.checked=false;headChk.indeterminate=false}
+        }
+        renderBulkBar(visibleSelectableIds);
+      };
+    };
+    const playerCols=[
+      {key:'select',label:'',sortable:false,className:'col-select',headerHtml:'<label class="table-check" title="Selecionar todos os jogadores visíveis"><input type="checkbox" data-select-all-players aria-label="Selecionar todos os jogadores visíveis"></label>'},
+      {key:'nome_popular',label:'Nome popular',type:'string',defaultDir:'asc',className:'col-left'},
+      {key:'posicao',label:'Posição',type:'string',defaultDir:'asc'},
+      {key:'data_nascimento',label:'Nascimento',type:'string',defaultDir:'asc'},
+      {key:'nacionalidade',label:'Nacionalidade',type:'string',defaultDir:'asc'},
+      {key:'valor_mercado',label:'Valor de mercado (€)',type:'number',defaultDir:'desc'},
+      {key:'clube',label:'Clube',type:'string',defaultDir:'asc'},
+      {key:'numero_camisa',label:'Camisa',type:'number',defaultDir:'asc'},
+      {key:'created_at',label:'Cadastrado em',type:'number',defaultDir:'desc'},
+      {key:'acoes',label:'Ações',sortable:false}
+    ];
+    const renderPlayersTable=()=>{
+      pruneSelectedPlayers();
+      const prev=content.querySelector('#players-table');
+      const filteredPlayers=data.jogadores.filter(j=>!playerClubFilter||j.clube_id===playerClubFilter);
+      const rows=filteredPlayers.map(j=>{
+        const clubLabel=j.clube_id?name('clubes',j.clube_id):'';
+        const createdTs=j.created_at?Date.parse(j.created_at):null;
+        const selectable=!j._pending;
+        const selected=selectable&&selectedPlayerIds.has(j.id);
+        return {
+          id:j.id,
+          selectable,
+          className:selected?'is-selected':'',
+          values:{
+            nome_popular:j.nome_popular||'',
+            posicao:j.posicao||'',
+            data_nascimento:j.data_nascimento||'',
+            nacionalidade:j.nacionalidade||'',
+            valor_mercado:j.valor_mercado!=null?Number(j.valor_mercado):null,
+            clube:clubLabel,
+            numero_camisa:j.numero_camisa!=null?Number(j.numero_camisa):null,
+            created_at:Number.isFinite(createdTs)?createdTs:null
+          },
+          cells:[
+            selectable
+              ? `<label class="table-check"><input type="checkbox" data-select-player="${esc(j.id)}" ${selected?'checked':''} aria-label="Selecionar ${esc(j.nome_popular)}"></label>`
+              : '<label class="table-check"><input type="checkbox" disabled aria-label="Aguardando salvamento"></label>',
+            img(j)+esc(j.nome_popular),
+            esc(j.posicao||'—'),
+            date(j.data_nascimento),
+            esc(j.nacionalidade||'—'),
+            j.valor_mercado!=null?'€ '+fmt(j.valor_mercado):'—',
+            esc(clubLabel||'—'),
+            j.numero_camisa!=null?fmt(j.numero_camisa):'—',
+            esc(dateTime(j.created_at)),
+            j._pending?'<span class="saving-pill">Salvando…</span>':actions(j)
+          ]
+        };
+      });
+      const {panel:tp,sorted}=sortableTable({
+        id:'players-table',
+        columns:playerCols,
+        rows,
+        sort:playerSort,
+        onSort:next=>{playerSort=next;renderPlayersTable()}
+      });
+      if(prev)prev.replaceWith(tp);
+      bindActions(tp,'jogadores');
+      const orderedSelectableIds=sorted.filter(r=>r.selectable).map(r=>r.id);
+      const headChk=tp.querySelector('[data-select-all-players]');
+      const rowChks=[...tp.querySelectorAll('[data-select-player]')];
+      const syncSelectionUI=()=>{
+        const selectedVisible=orderedSelectableIds.filter(id=>selectedPlayerIds.has(id)).length;
+        if(headChk){
+          headChk.disabled=orderedSelectableIds.length===0;
+          headChk.checked=orderedSelectableIds.length>0&&selectedVisible===orderedSelectableIds.length;
+          headChk.indeterminate=selectedVisible>0&&selectedVisible<orderedSelectableIds.length;
+        }
+        rowChks.forEach(chk=>{
+          const isSel=selectedPlayerIds.has(chk.dataset.selectPlayer);
+          chk.checked=isSel;
+          chk.closest('tr')?.classList.toggle('is-selected',isSel);
+        });
+        renderBulkBar(orderedSelectableIds);
+      };
+      if(headChk){
+        headChk.onchange=()=>{
+          if(headChk.checked)orderedSelectableIds.forEach(id=>selectedPlayerIds.add(id));
+          else orderedSelectableIds.forEach(id=>selectedPlayerIds.delete(id));
+          syncSelectionUI();
+        };
+      }
+      rowChks.forEach(chk=>{
+        chk.onclick=e=>{
+          const id=chk.dataset.selectPlayer;
+          const targetState=chk.checked;
+          if(e.shiftKey&&lastSelectedPlayerId&&orderedSelectableIds.includes(lastSelectedPlayerId)){
+            const startIdx=orderedSelectableIds.indexOf(lastSelectedPlayerId);
+            const endIdx=orderedSelectableIds.indexOf(id);
+            if(startIdx!==-1&&endIdx!==-1){
+              const [lo,hi]=startIdx<endIdx?[startIdx,endIdx]:[endIdx,startIdx];
+              for(let i=lo;i<=hi;i++){
+                if(targetState)selectedPlayerIds.add(orderedSelectableIds[i]);
+                else selectedPlayerIds.delete(orderedSelectableIds[i]);
+              }
+            }
+          }else{
+            if(targetState)selectedPlayerIds.add(id);
+            else selectedPlayerIds.delete(id);
+          }
+          lastSelectedPlayerId=id;
+          syncSelectionUI();
+        };
+      });
+      syncSelectionUI();
+    };
+    const clearPlayerFormFields=()=>{
+      pasteCtrl.clear();
+      form._waitPosToPhoto=false;
+      for(const key of PLAYER_PASTE_FIELDS){
+        const el=form.elements.namedItem(key);
+        if(!el)continue;
+        el.classList.remove('field-missing');
+        if(key==='posicao'&&canPinPlayer&&pins.jogadores_posicao)continue;
+        el.value='';
+      }
+      if(!(canPinPlayer&&pins.jogadores_clube))clubCombo.clear(false);
+    };
+    let refreshTableScheduled=false;
+    const scheduleRefreshTable=()=>{
+      if(refreshTableScheduled)return;
+      refreshTableScheduled=true;
+      requestAnimationFrame(()=>{
+        refreshTableScheduled=false;
+        if(page==='cadastros'&&reg==='jogadores'&&content.querySelector('#players-table'))renderPlayersTable();
+      });
+    };
+    activePlayersView={
+      refreshTable:scheduleRefreshTable,
+      syncProgress:()=>{if(page==='cadastros'&&reg==='jogadores'&&!edit&&form.isConnected)quickPaste?.syncProgress()},
+      loadNextInPlace:(prefix,{auto=false}={})=>{
+        if(!form.isConnected)return;
+        pasteCtrl.clear();
+        if(!(canPinPlayer&&pins.jogadores_clube))clubCombo.clear(false);
+        if(auto){
+          setTimeout(()=>{if(form.isConnected)quickPaste?.loadCurrentQueueItem({prefix,autoSave:true})},0);
+        }else{
+          quickPaste?.loadCurrentQueueItem({prefix,autoSave:true});
+        }
+      },
+      finishBatchInPlace:(totalDone,autoDone=0)=>{
+        if(!form.isConnected)return;
+        clearPlayerFormFields();
+        quickPaste?.syncProgress();
+        const autoSummary=autoDone===totalDone?' automaticamente':autoDone>0?` (${autoDone} automaticamente)`:'';
+        notify(`Lote concluído! Todos os ${totalDone} ${totalDone===1?'jogador foi salvo':'jogadores foram salvos'}${autoSummary}.`);
+        (form.querySelector('[data-quick-paste]')||form.elements.namedItem('nome_popular'))?.focus();
+      },
+      resetFormInPlace:()=>{
+        if(!form.isConnected)return;
+        clearPlayerFormFields();
+        notify('Jogador salvo!');
+        (form.querySelector('[data-quick-paste]')||form.elements.namedItem('nome_popular'))?.focus();
+      }
+    };
+    const filterClubCombo=bindCombo(filterBar,'player_filter_club',clubs,v=>{playerClubFilter=v;renderPlayersTable()},true);
+    filterBar.querySelector('#clear-player-filter').onclick=()=>{playerClubFilter='';filterClubCombo.clear(false);renderPlayersTable()};
+    renderPlayersTable();
+    return;
+  }
+  const stadiumInitialClubIds=stadium?stadiumClubIds(x):[];
+  const paisMarkup=canPinPais?pinField(field('País','pais',x.pais),'pais'):field('País','pais',x.pais);
+  const p=panel(`<h2>${edit?'Editar':'Novo cadastro'}</h2><form><div class="formgrid">${field('Nome','nome',x.nome)}${paisMarkup}${stadium?field('Capacidade','capacidade',x.capacidade,'number','min="1" step="1"')+stadiumClubsField('stadium_club_pick'):''}</div><p>${label}</p><div class="paste" tabindex="0" role="group" aria-label="Cole a imagem"></div><div class="actions"><button type="submit">Salvar</button><button type="button" class="secondary" data-clear-image>Remover imagem</button>${edit?'<button type="button" class="secondary" data-cancel>Cancelar</button>':''}</div></form>`);
+  const form=p.querySelector('form'), paisInput=form.elements.namedItem('pais');
+  bindPaste(p);
+  const stadiumPicker=stadium?bindStadiumClubsPicker(p,paisInput,stadiumInitialClubIds,'stadium_club_pick'):null;
+  if(canPinPais){
+    const button=p.querySelector('[data-pin="pais"]'), input=paisInput;
+    const refresh=()=>{
+      const fixed=Boolean(pins[reg]);
+      input.readOnly=fixed;
+      if(fixed)input.tabIndex=-1;else input.removeAttribute('tabindex');
+      button.setAttribute('aria-pressed',String(fixed));
+      button.textContent=fixed?'Fixado · soltar':'Fixar';
+      button.title=fixed?'Desafixar para alterar o país':'Manter o país nos próximos cadastros';
+    };
+    button.onclick=()=>{
+      if(pins[reg]){pins[reg]=''}
+      else{
+        const value=input.value.trim();
+        if(!value){notify('Informe o país antes de fixar.',true);return}
+        pins[reg]=value;
+        input.value=value;
+      }
+      try{storeCadastroPins(pins)}catch(e){notify('Não foi possível guardar a fixação neste navegador.',true)}
+      refresh();
+    };
+    refresh();
+  }
+  p.querySelector('[data-cancel]')?.addEventListener('click',()=>{edit=null;image=null;render()});
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const f=Object.fromEntries(new FormData(e.target));
+    f.nome=f.nome.trim();
+    f.pais=f.pais.trim();
+    if(!f.nome||!f.pais)return notify('Preencha nome e país.',true);
+    if(stadium){
+      const clubIds=stadiumPicker.getIds();
+      if(!clubIds.length){stadiumPicker.input.focus();return notify('Adicione ao menos um clube mandante cadastrado.',true)}
+      const validIds=new Set(stadiumClubOptions(f.pais).map(c=>c.id));
+      if(clubIds.some(id=>!validIds.has(id)))return notify('Todos os clubes selecionados precisam pertencer ao país informado.',true);
+      const cap=Number(f.capacidade);
+      if(!Number.isInteger(cap)||cap<1)return notify('Informe uma capacidade válida.',true);
+      return save('estadios',{nome:f.nome,pais:f.pais,clube_id:clubIds[0],capacidade:cap,imagem:image},{clubIds});
+    }
+    save(reg,{...f,imagem:image});
+  };
+  const rows=data[reg].slice().sort((a,b)=>a.nome.localeCompare(b.nome,'pt-BR')).map(x=>[img(x)+esc(x.nome),esc(x.pais),...(stadium?[esc(stadiumClubsLabel(x)),fmt(x.capacidade)]:[]),actions(x)]);
+  bindActions(table(['Nome','País',...(stadium?['Clubes mandantes','Capacidade']:[]),'Ações'],rows),reg);
+}
+function filtered(){return data.jogos.filter(j=>(!filter.camp||j.campeonato_id===filter.camp)&&(!filter.year||j.data.startsWith(filter.year))&&(!filter.club||j.casa_id===filter.club||j.fora_id===filter.club))}
+function filters({club=false,metric=false,metricOptions=metricNames,campRequired=false,campValue=filter.camp,yearsList=null,onCampChange=null,onClear=null}={}){
+  const div=document.createElement('div');div.className='filters';
+  const campItems=options('campeonatos');
+  const years=yearsList??[...new Set(data.jogos.map(j=>j.data.slice(0,4)))].sort().reverse();
+  const clubOptions=matchClubOptions(campValue);
+  div.innerHTML=combo('Campeonato','camp',campItems,campValue,!campRequired)+`<label>Ano<select id="year"><option value="">Todos</option>${years.map(y=>`<option ${filter.year===y?'selected':''}>${y}</option>`).join('')}</select></label>`+(club?combo('Clube','club',clubOptions,filter.club,true):'')+(metric?`<label>Indicador do gráfico<select id="metric">${Object.entries(metricOptions).map(([k,v])=>`<option value="${k}" ${filter.metric===k?'selected':''}>${v}</option>`).join('')}</select></label>`:'')+'<button class="secondary" type="button" id="clearfilters">Limpar filtros</button>';
+  content.append(div);
+  const campCombo=bindCombo(div,'camp',campItems,v=>{
+    if(onCampChange){onCampChange(v);return}
+    filter.camp=v;if(!matchClubOptions(v).some(x=>x.id===filter.club))filter.club='';gamePage=1;clubPage=1;render()
+  },!campRequired,campRequired?{restoreOnEmpty:()=>{const current=campItems.find(x=>x.id===campValue);if(current)campCombo.choose(current,false)}}:{});
+  if(club)bindCombo(div,'club',clubOptions,v=>{filter.club=v;gamePage=1;clubPage=1;render()},true);
+  div.querySelector('#year').onchange=e=>{filter.year=e.target.value;gamePage=1;clubPage=1;render()};
+  if(metric)div.querySelector('#metric').onchange=e=>{filter.metric=e.target.value;render()};
+  div.querySelector('#clearfilters').onclick=()=>{if(onClear){onClear();return}filter={camp:'',year:'',club:'',metric:'media'};gamePage=1;clubPage=1;render()};
+}
+function readPins(){try{const raw=JSON.parse(localStorage.getItem('pd-game-pins:'+user?.id)||'{}');return {campeonato_id:typeof raw.campeonato_id==='string'&&get('campeonatos',raw.campeonato_id)?raw.campeonato_id:'',rodada:typeof raw.rodada==='string'?raw.rodada.trim():'',data:typeof raw.data==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(raw.data)?raw.data:''}}catch{return {campeonato_id:'',rodada:'',data:''}}}
+function storePins(pins){localStorage.setItem('pd-game-pins:'+user?.id,JSON.stringify(pins))}
+function pinField(markup,key){return `<div class="pin-field">${markup}<button type="button" class="pin-toggle" data-pin="${key}" aria-pressed="false" tabindex="-1">Fixar</button></div>`}
+function buildInitialLineupState(gameId,homeId,awayId,gameObj,override=null){
+  const makeSide=(side,clubId)=>{
+    const savedPlayers=override?.lineupRows
+      ? override.lineupRows.filter(r=>r.lado===side)
+      : (gameId?data.jogo_jogadores.filter(r=>r.jogo_id===gameId&&r.lado===side):[]);
+    const savedStarters=savedPlayers.filter(r=>r.tipo==='titular').sort((a,b)=>(a.ordem||0)-(b.ordem||0));
+    const savedSubs=savedPlayers.filter(r=>r.tipo==='reserva').sort((a,b)=>(a.ordem||0)-(b.ordem||0));
+    const savedGoals=override?.goalRows
+      ? override.goalRows.filter(r=>r.lado===side).map(r=>({jogador_id:r.jogador_id,gols:Number(r.gols)||1}))
+      : (gameId?data.jogo_gols.filter(r=>r.jogo_id===gameId&&r.lado===side).map(r=>({jogador_id:r.jogador_id,gols:Number(r.gols)||1})):[]);
+    const savedCoachId=(gameId||override)?(side==='casa'?(gameObj?.tecnico_casa_id??''):(gameObj?.tecnico_fora_id??'')):defaultCoachForClub(clubId);
+    return {
+      clubId:clubId||'',
+      formation:side==='casa'?(gameObj?.formacao_casa??''):(gameObj?.formacao_fora??''),
+      starters:Array.from({length:11},(_,i)=>({jogador_id:savedStarters[i]?.jogador_id??'',substituido:Boolean(savedStarters[i]?.substituido)})),
+      subs:Array.from({length:6},(_,i)=>({jogador_id:savedSubs[i]?.jogador_id??'',substituido:Boolean(savedSubs[i]?.substituido)})),
+      coachId:savedCoachId,
+      goals:savedGoals,
+      ownGoals:Number(side==='casa'?(gameObj?.gols_contra_casa??0):(gameObj?.gols_contra_fora??0))||0
+    };
+  };
+  return {casa:makeSide('casa',homeId),fora:makeSide('fora',awayId)};
+}
+function reconcileSideGoals(st,score,editedIndex=-1){
+  const own=Math.max(0,Number.isInteger(st.ownGoals)?st.ownGoals:0);
+  const target=Math.max(0,score-own);
+  if(target===0){st.goals=[];return -1}
+  for(const r of st.goals){r.gols=Math.max(1,Math.min(target,Number.isInteger(r.gols)?r.gols:1))}
+  let sum=st.goals.reduce((acc,r)=>acc+r.gols,0);
+  while(sum>target){
+    let idx=-1;
+    for(let i=st.goals.length-1;i>=0;i--){if(i!==editedIndex&&!st.goals[i].jogador_id){idx=i;break}}
+    if(idx>=0){sum-=st.goals[idx].gols;st.goals.splice(idx,1);if(editedIndex>idx)editedIndex--;continue}
+    let dropIdx=-1;
+    for(let i=st.goals.length-1;i>=0;i--){if(i!==editedIndex){dropIdx=i;break}}
+    if(dropIdx>=0){
+      const excess=sum-target;
+      if(st.goals[dropIdx].gols>excess){st.goals[dropIdx].gols-=excess;sum=target}
+      else{sum-=st.goals[dropIdx].gols;st.goals.splice(dropIdx,1);if(editedIndex>dropIdx)editedIndex--}
+      continue;
+    }
+    st.goals[0].gols=target;sum=target;editedIndex=0;
+  }
+  while(sum<target){st.goals.push({jogador_id:'',gols:1});sum++}
+  return editedIndex;
+}
+function refreshGameListIfVisible(){
+  if(page==='jogos'&&jogosView==='list'&&content.querySelector('#game-list'))renderGameList();
+}
+function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows}){
+  const wasEdit=Boolean(editId);
+  const ocupacao=gamePayload.capacidade?(Number(gamePayload.publico)*100/Number(gamePayload.capacidade)):0;
+  const vencedor_id=Number(gamePayload.gols_casa)>Number(gamePayload.gols_fora)
+    ? gamePayload.casa_id
+    : Number(gamePayload.gols_fora)>Number(gamePayload.gols_casa)
+      ? gamePayload.fora_id
+      : null;
+  const tempId=wasEdit?editId:`temp-game-${++optimisticSeq}-${Date.now()}`;
+  const prevGame=wasEdit?get('jogos',editId):null;
+  const prevLineup=wasEdit?data.jogo_jogadores.filter(r=>r.jogo_id===editId):[];
+  const prevGoals=wasEdit?data.jogo_gols.filter(r=>r.jogo_id===editId):[];
+
+  const optimisticGame={...(prevGame||{}),...gamePayload,id:tempId,ocupacao,vencedor_id,_pending:true};
+  const optimisticLineup=lineupRows.map((r,i)=>({...r,id:`${tempId}-lj-${++optimisticSeq}-${i}`,jogo_id:tempId,_pending:true}));
+  const optimisticGoals=goalRows.map((r,i)=>({...r,id:`${tempId}-lg-${++optimisticSeq}-${i}`,jogo_id:tempId,_pending:true}));
+
+  if(wasEdit){
+    data.jogos=data.jogos.map(j=>j.id===editId?optimisticGame:j);
+    data.jogo_jogadores=[...data.jogo_jogadores.filter(r=>r.jogo_id!==editId),...optimisticLineup];
+    data.jogo_gols=[...data.jogo_gols.filter(r=>r.jogo_id!==editId),...optimisticGoals];
+  }else{
+    data.jogos=[...data.jogos,optimisticGame];
+    data.jogo_jogadores=[...data.jogo_jogadores,...optimisticLineup];
+    data.jogo_gols=[...data.jogo_gols,...optimisticGoals];
+  }
+
+  pendingBgSaves++;
+  updateConnectionStatus();
+
+  const label=`${name('clubes',gamePayload.casa_id)} ${gamePayload.gols_casa} x ${gamePayload.gols_fora} ${name('clubes',gamePayload.fora_id)} (${date(gamePayload.data)})`;
+  bgSaveQueue.push(async()=>{
+    let insertedId=null;
+    try{
+      let savedGame=null;
+      if(wasEdit){
+        const [updRes,delLineupRes,delGoalsRes]=await Promise.all([
+          db.from('jogos').update(gamePayload).eq('id',editId).select('*').single(),
+          db.from('jogo_jogadores').delete().eq('jogo_id',editId),
+          db.from('jogo_gols').delete().eq('jogo_id',editId)
+        ]);
+        if(updRes.error)throw updRes.error;
+        if(delLineupRes.error)throw delLineupRes.error;
+        if(delGoalsRes.error)throw delGoalsRes.error;
+        savedGame=updRes.data;
+      }else{
+        const {data:row,error}=await db.from('jogos').insert(gamePayload).select('*').single();
+        if(error)throw error;
+        if(!row?.id)throw new Error('O banco não retornou a partida cadastrada.');
+        savedGame=row;
+        insertedId=savedGame.id;
+      }
+      const lineupPayload=lineupRows.map(r=>({...r,jogo_id:savedGame.id}));
+      const goalPayload=goalRows.map(r=>({...r,jogo_id:savedGame.id}));
+      const [lineupRes,goalsRes]=await Promise.all([
+        db.from('jogo_jogadores').insert(lineupPayload).select('*'),
+        goalPayload.length?db.from('jogo_gols').insert(goalPayload).select('*'):Promise.resolve({data:[],error:null})
+      ]);
+      if(lineupRes.error)throw lineupRes.error;
+      if(goalsRes.error)throw goalsRes.error;
+
+      const savedLineup=lineupRes.data||lineupPayload;
+      const savedGoals=goalsRes.data||goalPayload;
+      let replaced=false;
+      data.jogos=data.jogos.map(j=>{if(j.id===tempId){replaced=true;return savedGame}return j});
+      if(!replaced&&!data.jogos.some(j=>j.id===savedGame.id))data.jogos=[...data.jogos,savedGame];
+      data.jogo_jogadores=[...data.jogo_jogadores.filter(r=>r.jogo_id!==tempId&&r.jogo_id!==savedGame.id),...savedLineup];
+      data.jogo_gols=[...data.jogo_gols.filter(r=>r.jogo_id!==tempId&&r.jogo_id!==savedGame.id),...savedGoals];
+      refreshGameListIfVisible();
+    }catch(e){
+      if(insertedId){try{await db.from('jogos').delete().eq('id',insertedId)}catch{}}
+      if(wasEdit&&prevGame){
+        data.jogos=data.jogos.map(j=>j.id===editId?prevGame:j);
+        data.jogo_jogadores=[...data.jogo_jogadores.filter(r=>r.jogo_id!==editId),...prevLineup];
+        data.jogo_gols=[...data.jogo_gols.filter(r=>r.jogo_id!==editId),...prevGoals];
+      }else{
+        data.jogos=data.jogos.filter(j=>j.id!==tempId);
+        data.jogo_jogadores=data.jogo_jogadores.filter(r=>r.jogo_id!==tempId);
+        data.jogo_gols=data.jogo_gols.filter(r=>r.jogo_id!==tempId);
+      }
+      const msg=isMissingTableError(e)||e.code==='PGRST204'||/column .* does not exist|schema cache/i.test(e.message||'')
+        ?'Execute o arquivo migration_jogadores_escalacoes.sql no SQL Editor do Supabase antes de salvar partidas com escalações e técnico.'
+        :(e.message||'Não foi possível salvar a partida.');
+      bgSaveErrors=[...bgSaveErrors,{
+        id:`bgerr-${++optimisticSeq}`,
+        type:'game',
+        label,
+        message:msg,
+        editId:wasEdit?editId:null,
+        gamePayload:{...gamePayload},
+        lineupRows:lineupRows.map(r=>({...r})),
+        goalRows:goalRows.map(r=>({...r}))
+      }];
+      renderBgErrors();
+      notify(`Erro ao salvar "${label}" em segundo plano: ${msg}`,true);
+      if(page==='jogos'&&jogosView==='list')jogos();
+    }finally{
+      pendingBgSaves=Math.max(0,pendingBgSaves-1);
+      updateConnectionStatus();
+    }
+  });
+  drainBgSaveQueue();
+}
+function retryBgGameSave(errId){
+  const err=bgSaveErrors.find(e=>e.id===errId);
+  if(!err)return;
+  bgSaveErrors=bgSaveErrors.filter(e=>e.id!==errId);
+  renderBgErrors();
+  notify(`Reenviando "${err.label}" em segundo plano…`);
+  enqueueBackgroundGameSave({editId:err.editId,gamePayload:err.gamePayload,lineupRows:err.lineupRows,goalRows:err.goalRows});
+  refreshGameListIfVisible();
+}
+function loadBgFailedGame(errId){
+  const err=bgSaveErrors.find(e=>e.id===errId);
+  if(!err)return;
+  bgSaveErrors=bgSaveErrors.filter(e=>e.id!==errId);
+  renderBgErrors();
+  page='jogos';
+  jogosView='form';
+  edit=err.editId||null;
+  pendingGameRestore={editId:err.editId,gamePayload:{...err.gamePayload},lineupRows:err.lineupRows,goalRows:err.goalRows};
+  render();
+  notify(`Dados da partida "${err.label}" reabertos no formulário para revisão.`,true);
+}
+function saveGameWithLineup(gamePayload,lineupRows,goalRows){
+  const editId=edit||null;
+  const wasEdit=Boolean(editId);
+  enqueueBackgroundGameSave({editId,gamePayload,lineupRows,goalRows});
+  edit=null;image=null;
+  if(wasEdit)jogosView='list';
+  render();
+  notify(wasEdit?'Partida atualizada!':'Partida salva!');
+  window.scrollTo({top:0,behavior:'smooth'});
+  if(!wasEdit&&page==='jogos'&&jogosView==='form')content.querySelector('form [data-key="casa_id"] input[type="text"]')?.focus();
+}
+function jogos(){
+  content.innerHTML='';
+  if(jogosView==='form'||edit){renderGameForm();return}
+  const toolbar=document.createElement('div');
+  toolbar.className='page-toolbar';
+  toolbar.innerHTML='<h2>Partidas cadastradas</h2><button type="button" id="new-game-btn">Inserir jogo</button>';
+  toolbar.querySelector('#new-game-btn').onclick=()=>{edit=null;jogosView='form';notify('');render();window.scrollTo({top:0,behavior:'smooth'})};
+  content.append(toolbar);
+  filters({club:true});
+  const js=filtered();
+  const total=js.length;
+  const homeGoals=js.reduce((s,j)=>s+(Number(j.gols_casa)||0),0);
+  const awayGoals=js.reduce((s,j)=>s+(Number(j.gols_fora)||0),0);
+  const homeWins=js.filter(j=>Number(j.gols_casa)>Number(j.gols_fora)).length;
+  const awayWins=js.filter(j=>Number(j.gols_fora)>Number(j.gols_casa)).length;
+  metrics([
+    ['Jogos inseridos',fmt(total)],
+    ['Gols mandante',fmt(homeGoals),{sub:total?`Média: ${fmt(homeGoals/total,2)} por jogo`:'Média: —'}],
+    ['Gols visitante',fmt(awayGoals),{sub:total?`Média: ${fmt(awayGoals/total,2)} por jogo`:'Média: —'}],
+    ['% vitórias mandante',total?pct(homeWins*100/total):'—',{sub:total?`${fmt(homeWins)} ${homeWins===1?'vitória':'vitórias'}`:''}],
+    ['% vitórias visitante',total?pct(awayWins*100/total):'—',{sub:total?`${fmt(awayWins)} ${awayWins===1?'vitória':'vitórias'}`:''}]
+  ]);
+  renderGameList();
+}
+function renderGameForm(){
+  const pins=readPins();
+  const defaultDate=pins.data||new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
+  const restored=pendingGameRestore;
+  pendingGameRestore=null;
+  const x=restored?.gamePayload||get('jogos',edit)||{campeonato_id:pins.campeonato_id,rodada:pins.rodada,data:defaultDate};
+  const lineup=buildInitialLineupState(edit,x.casa_id,x.fora_id,x,restored);
+  const toolbar=document.createElement('div');
+  toolbar.className='page-toolbar';
+  toolbar.innerHTML=`<h2>${edit?'Editar jogo':'Inserir jogo'}</h2><button type="button" class="secondary" id="back-to-games">← Voltar para jogos</button>`;
+  toolbar.querySelector('#back-to-games').onclick=()=>{edit=null;jogosView='list';notify('');render()};
+  content.append(toolbar);
+
+  const form=document.createElement('form');
+  form.noValidate=true;
+  form.innerHTML=`
+    <datalist id="formations-list">${FORMATIONS.map(fm=>`<option value="${fm}">`).join('')}</datalist>
+    <div class="panel">
+      <div class="formgrid">
+        ${edit?field('Data','data',x.data,'date'):pinField(field('Data','data',x.data||defaultDate,'date'),'data')}
+        ${edit?combo('Campeonato','campeonato_id',options('campeonatos'),x.campeonato_id):pinField(combo('Campeonato','campeonato_id',options('campeonatos'),x.campeonato_id),'campeonato_id')}
+        ${edit?field('Rodada','rodada',x.rodada):pinField(field('Rodada','rodada',x.rodada),'rodada')}
+        ${combo('Casa','casa_id',gameClubOptions(x.campeonato_id,x.fora_id,x.rodada,x.data,edit),x.casa_id)}
+        ${field('Gols casa','gols_casa',x.gols_casa??'','number','min="0" step="1"')}
+        ${field('Gols fora','gols_fora',x.gols_fora??'','number','min="0" step="1"')}
+        ${combo('Fora','fora_id',gameClubOptions(x.campeonato_id,x.casa_id,x.rodada,x.data,edit),x.fora_id)}
+        <div class="stadium-field"><button type="button" class="stadium-add" data-new-stadium>+ Cadastrar</button>${combo('Estádio','estadio_id',options('estadios'),x.estadio_id)}</div>
+        ${field('Público','publico',x.publico==null?'':fmt(x.publico),'text','inputmode="numeric" autocomplete="off" placeholder="0" pattern="[0-9.]+"')}
+      </div>
+      <div class="positions-row" id="positions-row">
+        <label>Posição do mandante<input name="posicao_casa" type="number" min="1" step="1" value="${esc(x.posicao_casa??'')}" placeholder="Ex.: 4"></label>
+        <label>Posição do visitante<input name="posicao_fora" type="number" min="1" step="1" value="${esc(x.posicao_fora??'')}" placeholder="Ex.: 12"></label>
+      </div>
+      <div class="result"><span>Vencedor: <strong id="winner">—</strong></span><span>Capacidade: <strong id="capacity">—</strong></span><span>Tx. ocupação: <strong id="occupation">—</strong></span></div>
+    </div>
+    <div class="panel lineup-import-panel">
+      <div class="lineup-import-head">
+        <div>
+          <h3>Colar escalação da partida</h3>
+          <p>Cole as linhas com clube, lado (Casa/Fora), formação, função (Titular, Reserva, Técnico), camisa, nome e substituição para preencher automaticamente.</p>
+        </div>
+      </div>
+      <div class="quick-import-row quick-import-row-multi">
+        <textarea id="lineup-paste" rows="4" data-lineup-paste autocomplete="off" placeholder="Cole as linhas da escalação aqui (uma por linha)&#10;Ex.: AS Roma&#9;Casa&#9;3-4-2-1&#9;Titular&#9;99&#9;Svilar&#9;Não&#9;https://..."></textarea>
+        <button type="button" class="secondary" data-process-lineup>Processar escalação</button>
+      </div>
+      <div class="lineup-import-status" data-lineup-status hidden></div>
+      <div class="lineup-missing-panel" data-lineup-missing hidden></div>
+    </div>
+    <div class="lineup-grid">
+      <section class="team-panel" data-side="casa"></section>
+      <section class="team-panel" data-side="fora"></section>
+    </div>
+    <div class="actions"><button type="submit" title="Salvar jogo (Ctrl+Enter)">Salvar jogo <kbd class="kbd-hint">Ctrl+Enter</kbd></button><button type="button" class="secondary" data-cancel>Cancelar</button><span class="save-block-hint" data-missing-save-hint hidden></span></div>
+  `;
+  content.append(form);
+
+  const f=form;
+  const publicInput=f.elements.namedItem('publico');
+  publicInput.addEventListener('input',()=>formatAttendanceInput(publicInput));
+  const values=()=>{const v=Object.fromEntries(new FormData(f));v.publico=String(v.publico??'').replace(/\./g,'');return v};
+  const capacity=v=>edit&&x.estadio_id===v.estadio_id?x.capacidade:get('estadios',v.estadio_id)?.capacidade;
+  const sideScore=side=>{
+    const raw=f.elements.namedItem(side==='casa'?'gols_casa':'gols_fora').value;
+    if(raw==='')return 0;
+    const n=Number(raw);
+    return Number.isInteger(n)&&n>0?n:0;
+  };
+  const positionsRow=form.querySelector('#positions-row');
+  function syncPositionsVisibility(){
+    const hide=isFirstRound(f.elements.namedItem('rodada').value);
+    positionsRow.hidden=hide;
+    if(hide){
+      f.elements.namedItem('posicao_casa').value='';
+      f.elements.namedItem('posicao_fora').value='';
+    }
+  }
+  function preview(){
+    const v=values(),cap=capacity(v),occ=v.publico!==''&&cap?Number(v.publico)*100/cap:null;
+    $('#capacity').textContent=cap?fmt(cap):'—';
+    $('#occupation').textContent=occ===null?'—':pct(occ);
+    $('#occupation').classList.toggle('warn',occ>100);
+    $('#winner').textContent=v.gols_casa===''||v.gols_fora===''||!v.casa_id||!v.fora_id?'—':Number(v.gols_casa)===Number(v.gols_fora)?'Empate':name('clubes',Number(v.gols_casa)>Number(v.gols_fora)?v.casa_id:v.fora_id);
+  }
+
+  const sideControllers={};
+  let unidentifiedLineupEntries=[];
+  let missingEntrySeq=0;
+  const lineupPasteEl=form.querySelector('[data-lineup-paste]');
+  const lineupProcessBtn=form.querySelector('[data-process-lineup]');
+  const lineupStatusEl=form.querySelector('[data-lineup-status]');
+  const lineupMissingEl=form.querySelector('[data-lineup-missing]');
+  const saveBlockHintEl=form.querySelector('[data-missing-save-hint]');
+  const setLineupStatus=(text,isError=false)=>{
+    lineupStatusEl.textContent=text;
+    lineupStatusEl.hidden=!text;
+    lineupStatusEl.classList.toggle('error',isError);
+  };
+  const roleLabel=entry=>entry.tipo==='titular'?`Titular ${entry.slotIndex+1}`:entry.tipo==='reserva'?`Reserva ${entry.slotIndex+1}`:'Técnico';
+  const findAssignedSlotLabel=(side,playerId)=>{
+    const st=lineup[side];
+    const si=st.starters.findIndex(s=>s.jogador_id===playerId);
+    if(si>=0)return `Titular ${si+1}`;
+    const bi=st.subs.findIndex(s=>s.jogador_id===playerId);
+    if(bi>=0)return `Reserva ${bi+1}`;
+    if(st.coachId===playerId)return 'Técnico';
+    return '';
+  };
+  const renderMissingLineupPanel=()=>{
+    if(!unidentifiedLineupEntries.length){
+      lineupMissingEl.hidden=true;
+      lineupMissingEl.innerHTML='';
+      saveBlockHintEl.hidden=true;
+      saveBlockHintEl.textContent='';
+      return;
+    }
+    const n=unidentifiedLineupEntries.length;
+    lineupMissingEl.hidden=false;
+    lineupMissingEl.innerHTML=`
+      <div class="lineup-missing-head">
+        <strong>${n} ${n===1?'jogador não identificado':'jogadores não identificados'} — resolução obrigatória antes de salvar</strong>
+        <span>Cadastre ${n===1?'o registro abaixo':'os registros abaixo'} ou vincule um jogador já cadastrado para preencher a escalação e liberar o salvamento.</span>
+      </div>
+      <div class="lineup-missing-list">
+        ${unidentifiedLineupEntries.map(entry=>{
+          const sideTxt=entry.side==='casa'?'Mandante':'Visitante';
+          const slugHint=entry.urlSlugName&&normalizePlayerKey(entry.urlSlugName)!==normalizePlayerKey(entry.nome)?` <small class="missing-slug">(${esc(entry.urlSlugName)})</small>`:'';
+          const safeUrl=entry.url&&/^https?:\/\/\S+$/i.test(entry.url)?entry.url:'';
+          const dupInClub=matchLineupPerson(entry,entry.clubId,new Set());
+          const usedSlot=dupInClub?findAssignedSlotLabel(entry.side,dupInClub.id):'';
+          const otherClubPlayer=!dupInClub?findPlayerInOtherClub(entry,entry.clubId):null;
+          const otherClubName=otherClubPlayer?(otherClubPlayer.clube_id?name('clubes',otherClubPlayer.clube_id):'Sem clube'):'';
+          const clubName=name('clubes',entry.clubId);
+          const hintHtml=usedSlot
+            ? `<small class="missing-hint">Possível conflito: <strong>${esc(dupInClub.nome_popular)}</strong> já está em ${esc(usedSlot)}.</small>`
+            : otherClubPlayer
+              ? `<small class="missing-hint">Encontrado em <strong>${esc(otherClubName)}</strong> (${esc(otherClubPlayer.nome_popular)}).</small>`
+              : '';
+          return `<div class="lineup-missing-item" data-missing-id="${esc(entry.id)}">
+            <div class="lineup-missing-row">
+              <div class="lineup-missing-info">
+                <span class="lineup-missing-tag">${esc(sideTxt)} · ${esc(roleLabel(entry))}</span>
+                <span class="lineup-missing-name">${entry.camisa?`<span class="lineup-shirt">#${esc(entry.camisa)}</span>`:''}<strong>${esc(entry.nome||'Sem nome')}</strong>${slugHint}</span>
+                ${hintHtml}
+              </div>
+              <div class="lineup-missing-actions">
+                ${safeUrl?`<a class="paste-link" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Perfil ↗</a>`:''}
+                ${otherClubPlayer?`<button type="button" class="secondary" data-transfer-missing="${esc(entry.id)}" data-transfer-player="${esc(otherClubPlayer.id)}">Mover p/ ${esc(clubName)}</button>`:''}
+                <button type="button" class="secondary" data-link-missing="${esc(entry.id)}">Vincular existente</button>
+                <button type="button" data-register-missing="${esc(entry.id)}">Cadastrar</button>
+              </div>
+            </div>
+            <div class="lineup-missing-linkbox" data-linkbox="${esc(entry.id)}" hidden></div>
+          </div>`;
+        }).join('')}
+      </div>
+    `;
+    const resolveMissingEntry=(entry,playerId,actionLabel='cadastrado e inserido na escalação')=>{
+      const pl=get('jogadores',playerId);
+      sideControllers[entry.side]?.assignSlot(entry.tipo,entry.slotIndex,playerId,entry.substituido);
+      unidentifiedLineupEntries=unidentifiedLineupEntries.filter(e=>e.id!==entry.id);
+      renderMissingLineupPanel();
+      const remaining=unidentifiedLineupEntries.length;
+      if(remaining===0){
+        setLineupStatus('Todos os jogadores da escalação foram identificados e preenchidos.');
+        notify(`${pl?.nome_popular||'Jogador'} ${actionLabel}. Todos os jogadores estão prontos!`);
+      }else{
+        notify(`${pl?.nome_popular||'Jogador'} ${actionLabel}. Falta resolver ${remaining} ${remaining===1?'jogador':'jogadores'}.`);
+      }
+    };
+    lineupMissingEl.querySelectorAll('[data-transfer-missing]').forEach(btn=>{
+      btn.onclick=async()=>{
+        const entry=unidentifiedLineupEntries.find(e=>e.id===btn.dataset.transferMissing);
+        const pl=get('jogadores',btn.dataset.transferPlayer);
+        if(!entry||!pl)return;
+        const dup=findDuplicatePlayerInClub({nome_completo:pl.nome_completo,data_nascimento:pl.data_nascimento,clube_id:entry.clubId},pl.id);
+        if(dup){
+          notify(`"${dup.nome_completo}" já está cadastrado no clube ${name('clubes',entry.clubId)}. Use "Vincular existente".`,true);
+          return;
+        }
+        btn.disabled=true;
+        btn.textContent='Movendo…';
+        try{
+          const {data:row,error}=await db.from('jogadores').update({clube_id:entry.clubId}).eq('id',pl.id).select('*').single();
+          if(error)throw error;
+          if(row?.id)data.jogadores=data.jogadores.map(p=>p.id===row.id?row:p);
+          resolveMissingEntry(entry,pl.id,`transferido para ${name('clubes',entry.clubId)} e inserido na escalação`);
+        }catch(err){
+          btn.disabled=false;
+          btn.textContent=`Mover p/ ${name('clubes',entry.clubId)}`;
+          notify(err.message||'Não foi possível transferir o jogador de clube.',true);
+        }
+      };
+    });
+    lineupMissingEl.querySelectorAll('[data-link-missing]').forEach(btn=>{
+      btn.onclick=()=>{
+        const entry=unidentifiedLineupEntries.find(e=>e.id===btn.dataset.linkMissing);
+        if(!entry)return;
+        const box=lineupMissingEl.querySelector(`[data-linkbox="${entry.id}"]`);
+        if(!box)return;
+        if(!box.hidden){box.hidden=true;box.innerHTML='';return}
+        const key=`link_missing_${entry.id}`;
+        const getOpts=()=>entry.tipo==='tecnico'
+          ? coachOptions(entry.clubId)
+          : playerOptions(entry.clubId,new Set(participatingPlayerIds(entry.side)));
+        box.hidden=false;
+        box.innerHTML=`<div class="lineup-link-inner">${comboBox(key,getOpts(),'',true,'Pesquise o jogador já cadastrado neste clube (nome ou camisa)')}<button type="button" class="secondary" data-close-linkbox>Fechar</button></div>`;
+        const cb=bindCombo(box,key,getOpts,id=>{
+          if(!id)return;
+          resolveMissingEntry(entry,id,'vinculado à escalação');
+        },true,{
+          includeAll:false,
+          autoSelectOnBlur:false,
+          emptyText:()=>entry.tipo==='tecnico'?'Nenhum técnico cadastrado neste clube':'Nenhum jogador disponível neste clube'
+        });
+        box.querySelector('[data-close-linkbox]').onclick=()=>{box.hidden=true;box.innerHTML=''};
+        cb.input.focus();
+      };
+    });
+    lineupMissingEl.querySelectorAll('[data-register-missing]').forEach(btn=>{
+      btn.onclick=()=>{
+        const entry=unidentifiedLineupEntries.find(e=>e.id===btn.dataset.registerMissing);
+        if(!entry)return;
+        openPlayerDialog(entry.clubId,row=>{
+          resolveMissingEntry(entry,row.id,'cadastrado e inserido na escalação');
+        },{
+          nome_popular:entry.nome,
+          posicao:entry.tipo==='tecnico'?'Técnico':'',
+          numero_camisa:entry.camisa||'',
+          url:entry.url||''
+        });
+      };
+    });
+    saveBlockHintEl.hidden=false;
+    saveBlockHintEl.textContent=`Resolva ${n===1?'1 jogador não identificado':`${n} jogadores não identificados`} para liberar o salvamento.`;
+  };
+  const tryResolveMissingWithNewPlayer=(side,row)=>{
+    const candidates=unidentifiedLineupEntries.filter(e=>e.side===side&&e.clubId===row.clube_id);
+    if(!candidates.length)return false;
+    for(const entry of candidates){
+      if(entry.tipo==='tecnico'&&row.posicao!=='Técnico')continue;
+      if(entry.tipo!=='tecnico'&&row.posicao==='Técnico')continue;
+      const used=new Set(participatingPlayerIds(side));
+      const matched=matchLineupPerson(entry,row.clube_id,used);
+      if(matched&&matched.id===row.id){
+        sideControllers[side]?.assignSlot(entry.tipo,entry.slotIndex,row.id,entry.substituido);
+        unidentifiedLineupEntries=unidentifiedLineupEntries.filter(e=>e.id!==entry.id);
+        renderMissingLineupPanel();
+        return true;
+      }
+    }
+    return false;
+  };
+  function participatingPlayerIds(side){
+    const st=lineup[side];
+    return [...st.starters.map(s=>s.jogador_id),...st.subs.map(s=>s.jogador_id)].filter(Boolean);
+  }
+  function participatingPlayerOptions(side,excludeIndex=-1){
+    const ids=new Set(participatingPlayerIds(side));
+    const used=new Set(lineup[side].goals.filter((_,i)=>i!==excludeIndex).map(g=>g.jogador_id).filter(Boolean));
+    return [...ids]
+      .filter(id=>!used.has(id))
+      .map(id=>get('jogadores',id))
+      .filter(Boolean)
+      .sort((a,b)=>a.nome_popular.localeCompare(b.nome_popular,'pt-BR'))
+      .map(p=>playerOptionItem(p,{showShirt:true}));
+  }
+  function lineupExcludeSet(side,skipType,skipIndex){
+    const st=lineup[side], set=new Set();
+    st.starters.forEach((s,i)=>{if(!(skipType==='starter'&&i===skipIndex)&&s.jogador_id)set.add(s.jogador_id)});
+    st.subs.forEach((s,i)=>{if(!(skipType==='sub'&&i===skipIndex)&&s.jogador_id)set.add(s.jogador_id)});
+    return set;
+  }
+
+  function setupTeamPanel(side){
+    const panelEl=form.querySelector(`.team-panel[data-side="${side}"]`);
+    const isHome=side==='casa';
+    const sideLabel=isHome?'Mandante':'Visitante';
+    const ownGoalLabel=isHome?'Gols contra a favor do mandante':'Gols contra a favor do visitante';
+    panelEl.innerHTML=`
+      <div class="team-header">
+        <div class="team-title" data-team-title></div>
+        <button type="button" class="secondary" data-new-player>Cadastrar jogador</button>
+      </div>
+      <label>Formação tática<input type="text" name="formacao_${side}" list="formations-list" autocomplete="off" placeholder="Ex.: 4-3-3, 4-2-3-1, 3-4-3" value="${esc(lineup[side].formation)}"></label>
+      <div class="lineup-section">
+        <div class="lineup-section-head">
+          <h4>Titulares (11 obrigatórios)</h4>
+          <span class="lineup-badge" data-starters-badge>0/11</span>
+        </div>
+        <div class="lineup-list" data-starters-list></div>
+      </div>
+      <div class="lineup-section">
+        <div class="lineup-section-head">
+          <h4>Reservas que entraram (até 6)</h4>
+          <span class="lineup-badge" data-subs-badge>0 marcados / 0 informados</span>
+        </div>
+        <div class="lineup-list" data-subs-list></div>
+      </div>
+      <div class="lineup-section">
+        <div class="lineup-section-head">
+          <h4>Técnico</h4>
+          <span class="lineup-badge" data-coach-badge>Opcional</span>
+        </div>
+        <div class="lineup-list" data-coach-slot></div>
+      </div>
+      <div class="lineup-section">
+        <div class="lineup-section-head">
+          <h4>Autores dos gols</h4>
+          <span class="lineup-badge" data-goals-badge>0 gols</span>
+        </div>
+        <div class="lineup-list" data-goals-list></div>
+        <div class="own-goal-field">
+          <label>${ownGoalLabel}<input type="number" name="gols_contra_${side}" min="0" step="1" value="${esc(lineup[side].ownGoals)}"></label>
+        </div>
+      </div>
+    `;
+
+    const titleEl=panelEl.querySelector('[data-team-title]');
+    const startersListEl=panelEl.querySelector('[data-starters-list]');
+    const subsListEl=panelEl.querySelector('[data-subs-list]');
+    const coachSlotEl=panelEl.querySelector('[data-coach-slot]');
+    const goalsListEl=panelEl.querySelector('[data-goals-list]');
+    const startersBadge=panelEl.querySelector('[data-starters-badge]');
+    const subsBadge=panelEl.querySelector('[data-subs-badge]');
+    const coachBadge=panelEl.querySelector('[data-coach-badge]');
+    const goalsBadge=panelEl.querySelector('[data-goals-badge]');
+    const formationInput=panelEl.querySelector(`input[name="formacao_${side}"]`);
+    const ownGoalInput=panelEl.querySelector(`input[name="gols_contra_${side}"]`);
+    const starterCombos=[];
+    const starterRows=[];
+    const starterChecks=[];
+    const subCombos=[];
+    const subRows=[];
+    const subChecks=[];
+    let coachCombo=null;
+    let coachRowEl=null;
+    let goalCombos=[];
+    let goalRowsEls=[];
+
+    formationInput.addEventListener('input',()=>{lineup[side].formation=formationInput.value});
+
+    const updateHeader=()=>{
+      const club=get('clubes',lineup[side].clubId);
+      titleEl.innerHTML=`${club?img(club):''}<div><small>${sideLabel}</small><h3>${club?esc(club.nome):`Selecione o ${sideLabel.toLowerCase()}`}</h3></div>`;
+    };
+
+    const updateBadges=()=>{
+      const st=lineup[side];
+      const filledStarters=st.starters.filter(s=>s.jogador_id).length;
+      startersBadge.textContent=`${filledStarters}/11`;
+      startersBadge.className='lineup-badge '+(filledStarters===11?'ok':'');
+
+      const checkedSubs=st.starters.filter(s=>s.substituido).length+st.subs.filter(s=>s.jogador_id&&s.substituido).length;
+      const filledSubs=st.subs.filter(s=>s.jogador_id).length;
+      subsBadge.textContent=`${checkedSubs} substituído${checkedSubs===1?'':'s'} · ${filledSubs} reserva${filledSubs===1?'':'s'}`;
+      subsBadge.className='lineup-badge '+(checkedSubs===filledSubs?(checkedSubs>0?'ok':''):'warn');
+
+      coachBadge.textContent=st.coachId?'Definido':'Opcional';
+      coachBadge.className='lineup-badge '+(st.coachId?'ok':'');
+
+      const score=sideScore(side);
+      const own=Math.max(0,Number.isInteger(st.ownGoals)?st.ownGoals:0);
+      const target=Math.max(0,score-own);
+      const assigned=st.goals.filter(g=>g.jogador_id).reduce((acc,g)=>acc+g.gols,0);
+      if(own>score){
+        goalsBadge.textContent='Gols contra excedem o placar';
+        goalsBadge.className='lineup-badge warn';
+      }else if(target===0){
+        goalsBadge.textContent=own>0?`${own} gol${own===1?'':'s'} contra`:'Sem gols';
+        goalsBadge.className='lineup-badge ok';
+      }else{
+        goalsBadge.textContent=`${assigned}/${target} atribuído${target===1?'':'s'}`;
+        goalsBadge.className='lineup-badge '+(assigned===target?'ok':'warn');
+      }
+    };
+
+    const renderGoalsList=(focusIdx=-1)=>{
+      const st=lineup[side];
+      const score=sideScore(side);
+      const own=Math.max(0,Number.isInteger(st.ownGoals)?st.ownGoals:0);
+      const nextFocus=reconcileSideGoals(st,score,focusIdx);
+      const participating=new Set(participatingPlayerIds(side));
+      st.goals.forEach(g=>{if(g.jogador_id&&!participating.has(g.jogador_id))g.jogador_id=''});
+      goalsListEl.innerHTML='';
+      goalCombos=[];
+      goalRowsEls=[];
+      if(!st.goals.length){
+        const empty=document.createElement('div');
+        empty.className='goal-empty';
+        empty.textContent=own>score?'Gols contra maior que o placar do time.':score===0?'Informe os gols no placar para registrar os autores.':'Todos os gols foram marcados como gol contra.';
+        goalsListEl.append(empty);
+        updateBadges();
+        return -1;
+      }
+      st.goals.forEach((g,idx)=>{
+        const row=document.createElement('div');
+        row.className='goal-row';
+        const key=`${side}_gol_${idx}`;
+        const items=participatingPlayerOptions(side,idx);
+        const gp=g.jogador_id?get('jogadores',g.jogador_id):null;
+        row.innerHTML=`<span class="lineup-num">${idx+1}.</span><span class="lineup-meta-avatar" data-player-avatar>${playerAvatarMarkup(gp)}</span><span class="lineup-meta-shirt" data-player-shirt>${playerShirtMarkup(gp)}</span>${comboBox(key,items,g.jogador_id,true,'Autor do gol')}<input type="number" min="1" max="${Math.max(1,score-own)}" step="1" value="${esc(g.gols)}" aria-label="Quantidade de gols do autor ${idx+1}">`;
+        goalsListEl.append(row);
+        goalRowsEls.push(row);
+        const c=bindCombo(row,key,()=>participatingPlayerOptions(side,idx),id=>{
+          st.goals[idx].jogador_id=id;
+          updateRowPlayerMeta(row,id);
+          goalCombos.forEach((gc,gi)=>{if(gi!==idx)gc.validateSelection()});
+          updateBadges();
+        },true,{
+          includeAll:false,
+          autoSelectOnBlur:true,
+          emptyText:()=>participatingPlayerIds(side).length?'Nenhum outro jogador escalado':'Escale os jogadores primeiro',
+          onClear:()=>{st.goals[idx].jogador_id='';updateRowPlayerMeta(row,'');updateBadges()}
+        });
+        goalCombos.push(c);
+        const qtyInput=row.querySelector('input[type="number"]');
+        qtyInput.addEventListener('input',()=>{
+          if(qtyInput.value==='')return;
+          const n=Number(qtyInput.value);
+          if(!Number.isInteger(n)||n<1)return;
+          const maxAllowed=Math.max(1,sideScore(side)-Math.max(0,st.ownGoals));
+          st.goals[idx].gols=Math.min(maxAllowed,n);
+          const targetIdx=renderGoalsList(idx);
+          const refreshed=goalsListEl.querySelectorAll('.goal-row input[type="number"]')[targetIdx>=0?targetIdx:idx];
+          if(refreshed){refreshed.focus();refreshed.select?.()}
+        });
+        qtyInput.addEventListener('change',()=>{
+          const n=Number(qtyInput.value);
+          const maxAllowed=Math.max(1,sideScore(side)-Math.max(0,st.ownGoals));
+          st.goals[idx].gols=Number.isInteger(n)&&n>=1?Math.min(maxAllowed,n):1;
+          renderGoalsList(idx);
+        });
+      });
+      updateBadges();
+      return nextFocus;
+    };
+
+    const syncLineupValidation=()=>{
+      starterCombos.forEach((c,i)=>{c.validateSelection();if(!c.hidden.value)lineup[side].starters[i].jogador_id='';updateRowPlayerMeta(starterRows[i],lineup[side].starters[i].jogador_id)});
+      subCombos.forEach((c,i)=>{
+        c.validateSelection();
+        if(!c.hidden.value){
+          lineup[side].subs[i].jogador_id='';
+          lineup[side].subs[i].substituido=false;
+          if(subChecks[i]){subChecks[i].checked=false;subChecks[i].disabled=true}
+        }else if(subChecks[i]){
+          subChecks[i].disabled=false;
+        }
+        updateRowPlayerMeta(subRows[i],lineup[side].subs[i].jogador_id);
+      });
+      if(coachCombo){
+        coachCombo.validateSelection();
+        if(!coachCombo.hidden.value)lineup[side].coachId='';
+        updateRowPlayerMeta(coachRowEl,lineup[side].coachId);
+      }
+      const participating=new Set(participatingPlayerIds(side));
+      let goalChanged=false;
+      lineup[side].goals.forEach(g=>{
+        if(g.jogador_id&&!participating.has(g.jogador_id)){g.jogador_id='';goalChanged=true}
+      });
+      if(goalChanged)renderGoalsList();
+      else goalCombos.forEach((gc,i)=>{gc.validateSelection();updateRowPlayerMeta(goalRowsEls[i],lineup[side].goals[i]?.jogador_id)});
+      updateBadges();
+    };
+
+    // Build 11 starter rows
+    for(let i=0;i<11;i++){
+      const row=document.createElement('div');
+      row.className='lineup-row';
+      const key=`${side}_titular_${i+1}`;
+      const items=playerOptions(lineup[side].clubId,lineupExcludeSet(side,'starter',i));
+      const sp=lineup[side].starters[i].jogador_id?get('jogadores',lineup[side].starters[i].jogador_id):null;
+      row.innerHTML=`<span class="lineup-num">${i+1}.</span><span class="lineup-meta-avatar" data-player-avatar>${playerAvatarMarkup(sp)}</span><span class="lineup-meta-shirt" data-player-shirt>${playerShirtMarkup(sp)}</span>${comboBox(key,items,lineup[side].starters[i].jogador_id,false,`Titular ${i+1}`)}<label class="sub-check"><input type="checkbox" ${lineup[side].starters[i].substituido?'checked':''}>Substituído</label>`;
+      startersListEl.append(row);
+      starterRows.push(row);
+      const cb=bindCombo(row,key,()=>playerOptions(lineup[side].clubId,lineupExcludeSet(side,'starter',i)),id=>{
+        lineup[side].starters[i].jogador_id=id;
+        updateRowPlayerMeta(row,id);
+        syncLineupValidation();
+      },false,{
+        advance:()=>(starterCombos[i+1]?.input||subCombos[0]?.input)?.focus(),
+        emptyText:()=>!lineup[side].clubId?`Selecione o ${sideLabel.toLowerCase()} primeiro`:data.jogadores.some(p=>p.clube_id===lineup[side].clubId&&p.posicao!=='Técnico')?'Nenhum jogador disponível':'Nenhum jogador cadastrado neste clube',
+        onClear:()=>{lineup[side].starters[i].jogador_id='';updateRowPlayerMeta(row,'');syncLineupValidation()}
+      });
+      const chk=row.querySelector('input[type="checkbox"]');
+      chk.addEventListener('change',()=>{lineup[side].starters[i].substituido=chk.checked;updateBadges()});
+      starterCombos.push(cb);
+      starterChecks.push(chk);
+    }
+
+    // Build 6 substitute rows
+    for(let i=0;i<6;i++){
+      const row=document.createElement('div');
+      row.className='lineup-row sub-row';
+      const key=`${side}_reserva_${i+1}`;
+      const items=playerOptions(lineup[side].clubId,lineupExcludeSet(side,'sub',i));
+      const sp=lineup[side].subs[i].jogador_id?get('jogadores',lineup[side].subs[i].jogador_id):null;
+      const subChecked=Boolean(sp&&lineup[side].subs[i].substituido);
+      lineup[side].subs[i].substituido=subChecked;
+      row.innerHTML=`<span class="lineup-num">${i+1}.</span><span class="lineup-meta-avatar" data-player-avatar>${playerAvatarMarkup(sp)}</span><span class="lineup-meta-shirt" data-player-shirt>${playerShirtMarkup(sp)}</span>${comboBox(key,items,lineup[side].subs[i].jogador_id,true,`Reserva ${i+1} (opcional)`)}<label class="sub-check"><input type="checkbox" ${subChecked?'checked':''} ${sp?'':'disabled'}>Substituído</label>`;
+      subsListEl.append(row);
+      subRows.push(row);
+      const chk=row.querySelector('input[type="checkbox"]');
+      const cb=bindCombo(row,key,()=>playerOptions(lineup[side].clubId,lineupExcludeSet(side,'sub',i)),id=>{
+        lineup[side].subs[i].jogador_id=id;
+        chk.disabled=!id;
+        if(!id){lineup[side].subs[i].substituido=false;chk.checked=false}
+        updateRowPlayerMeta(row,id);
+        syncLineupValidation();
+      },true,{
+        includeAll:false,
+        autoSelectOnBlur:true,
+        advance:()=>(subCombos[i+1]?.input||coachCombo?.input||goalCombos[0]?.input||ownGoalInput)?.focus(),
+        emptyText:()=>!lineup[side].clubId?`Selecione o ${sideLabel.toLowerCase()} primeiro`:data.jogadores.some(p=>p.clube_id===lineup[side].clubId&&p.posicao!=='Técnico')?'Nenhum jogador disponível':'Nenhum jogador cadastrado neste clube',
+        onClear:()=>{lineup[side].subs[i].jogador_id='';lineup[side].subs[i].substituido=false;chk.checked=false;chk.disabled=true;updateRowPlayerMeta(row,'');syncLineupValidation()}
+      });
+      chk.addEventListener('change',()=>{lineup[side].subs[i].substituido=chk.checked;updateBadges()});
+      subCombos.push(cb);
+      subChecks.push(chk);
+    }
+
+    // Build coach row below last substitute
+    coachRowEl=document.createElement('div');
+    coachRowEl.className='lineup-row coach-row';
+    const coachKey=`${side}_tecnico`;
+    const initialCoach=lineup[side].coachId?get('jogadores',lineup[side].coachId):null;
+    coachRowEl.innerHTML=`<span class="lineup-meta-avatar" data-player-avatar>${playerAvatarMarkup(initialCoach)}</span>${comboBox(coachKey,coachOptions(lineup[side].clubId),lineup[side].coachId,true,'Técnico (opcional)')}`;
+    coachSlotEl.append(coachRowEl);
+    coachCombo=bindCombo(coachRowEl,coachKey,()=>coachOptions(lineup[side].clubId),id=>{
+      lineup[side].coachId=id;
+      updateRowPlayerMeta(coachRowEl,id);
+      updateBadges();
+    },true,{
+      includeAll:false,
+      autoSelectOnBlur:true,
+      advance:()=>(goalCombos[0]?.input||ownGoalInput)?.focus(),
+      emptyText:()=>!lineup[side].clubId?`Selecione o ${sideLabel.toLowerCase()} primeiro`:'Nenhum técnico cadastrado neste clube',
+      onClear:()=>{lineup[side].coachId='';updateRowPlayerMeta(coachRowEl,'');updateBadges()}
+    });
+
+    ownGoalInput.addEventListener('input',()=>{
+      if(ownGoalInput.value===''){lineup[side].ownGoals=0;renderGoalsList();return}
+      const n=Number(ownGoalInput.value);
+      lineup[side].ownGoals=Number.isInteger(n)&&n>=0?n:0;
+      renderGoalsList();
+    });
+    ownGoalInput.addEventListener('change',()=>{
+      const n=Number(ownGoalInput.value);
+      lineup[side].ownGoals=Number.isInteger(n)&&n>=0?n:0;
+      ownGoalInput.value=String(lineup[side].ownGoals);
+      renderGoalsList();
+    });
+
+    panelEl.querySelector('[data-new-player]').onclick=()=>openPlayerDialog(lineup[side].clubId,row=>{
+      const resolvedMissing=tryResolveMissingWithNewPlayer(side,row);
+      if(!resolvedMissing&&row.posicao==='Técnico'&&row.clube_id===lineup[side].clubId&&!lineup[side].coachId){
+        const opt=coachOptions(lineup[side].clubId).find(c=>c.id===row.id);
+        if(opt){
+          lineup[side].coachId=row.id;
+          coachCombo.choose(opt,false);
+          updateRowPlayerMeta(coachRowEl,row.id);
+        }
+      }
+      notify(`${row.posicao==='Técnico'?'Técnico':'Jogador'} ${row.nome_popular} cadastrado${resolvedMissing?' e inserido na escalação':' e disponível para escalação'}.`);
+      syncLineupValidation();
+    });
+
+    const assignSlot=(tipo,slotIndex,playerId,substituido=false)=>{
+      const clubId=lineup[side].clubId;
+      if(tipo==='titular'&&slotIndex>=0&&slotIndex<11){
+        lineup[side].starters[slotIndex].jogador_id=playerId||'';
+        lineup[side].starters[slotIndex].substituido=Boolean(substituido);
+        starterChecks[slotIndex].checked=Boolean(substituido);
+        if(playerId){
+          const opt=playerOptions(clubId,lineupExcludeSet(side,'starter',slotIndex)).find(o=>o.id===playerId);
+          if(opt)starterCombos[slotIndex].choose(opt,false);
+          else{lineup[side].starters[slotIndex].jogador_id='';starterCombos[slotIndex].clear(false)}
+        }else{
+          starterCombos[slotIndex].clear(false);
+        }
+        updateRowPlayerMeta(starterRows[slotIndex],lineup[side].starters[slotIndex].jogador_id);
+      }else if(tipo==='reserva'&&slotIndex>=0&&slotIndex<6){
+        lineup[side].subs[slotIndex].jogador_id=playerId||'';
+        if(playerId){
+          const opt=playerOptions(clubId,lineupExcludeSet(side,'sub',slotIndex)).find(o=>o.id===playerId);
+          if(opt){
+            subCombos[slotIndex].choose(opt,false);
+            lineup[side].subs[slotIndex].substituido=Boolean(substituido);
+            subChecks[slotIndex].disabled=false;
+            subChecks[slotIndex].checked=Boolean(substituido);
+          }else{
+            lineup[side].subs[slotIndex].jogador_id='';
+            lineup[side].subs[slotIndex].substituido=false;
+            subChecks[slotIndex].checked=false;
+            subChecks[slotIndex].disabled=true;
+            subCombos[slotIndex].clear(false);
+          }
+        }else{
+          lineup[side].subs[slotIndex].substituido=false;
+          subChecks[slotIndex].checked=false;
+          subChecks[slotIndex].disabled=true;
+          subCombos[slotIndex].clear(false);
+        }
+        updateRowPlayerMeta(subRows[slotIndex],lineup[side].subs[slotIndex].jogador_id);
+      }else if(tipo==='tecnico'){
+        lineup[side].coachId=playerId||'';
+        if(playerId){
+          const opt=coachOptions(clubId).find(o=>o.id===playerId);
+          if(opt)coachCombo.choose(opt,false);
+          else{lineup[side].coachId='';coachCombo.clear(false)}
+        }else{
+          coachCombo.clear(false);
+        }
+        updateRowPlayerMeta(coachRowEl,lineup[side].coachId);
+      }
+      syncLineupValidation();
+    };
+
+    const applyParsedSide=bucket=>{
+      const clubId=lineup[side].clubId;
+      if(bucket.formation){
+        lineup[side].formation=bucket.formation;
+        formationInput.value=bucket.formation;
+      }
+      // Limpa escalação anterior do lado antes de preencher
+      lineup[side].starters.forEach((s,i)=>{s.jogador_id='';s.substituido=false;starterCombos[i].clear(false);starterChecks[i].checked=false;updateRowPlayerMeta(starterRows[i],'')});
+      lineup[side].subs.forEach((s,i)=>{s.jogador_id='';s.substituido=false;subCombos[i].clear(false);subChecks[i].checked=false;subChecks[i].disabled=true;updateRowPlayerMeta(subRows[i],'')});
+      if(bucket.coach){
+        lineup[side].coachId='';
+        coachCombo.clear(false);
+        updateRowPlayerMeta(coachRowEl,'');
+      }
+      const missing=[];
+      let matchedCount=0, totalCount=0;
+      const allPlayerEntries=[...bucket.starters,...bucket.subs];
+      const batchMatches=matchLineupBatch(allPlayerEntries,clubId);
+      bucket.starters.forEach((entry,idx)=>{
+        totalCount++;
+        const matched=batchMatches[idx];
+        lineup[side].starters[idx].substituido=Boolean(entry.substituido);
+        starterChecks[idx].checked=Boolean(entry.substituido);
+        if(matched){
+          lineup[side].starters[idx].jogador_id=matched.id;
+          const opt=playerOptions(clubId,lineupExcludeSet(side,'starter',idx)).find(o=>o.id===matched.id);
+          if(opt)starterCombos[idx].choose(opt,false);
+          updateRowPlayerMeta(starterRows[idx],matched.id);
+          matchedCount++;
+        }else{
+          missing.push({...entry,id:`missing-${++missingEntrySeq}`,clubId,slotIndex:idx});
+        }
+      });
+      bucket.subs.forEach((entry,idx)=>{
+        totalCount++;
+        const matched=batchMatches[bucket.starters.length+idx];
+        if(matched){
+          lineup[side].subs[idx].jogador_id=matched.id;
+          lineup[side].subs[idx].substituido=Boolean(entry.substituido);
+          subChecks[idx].disabled=false;
+          subChecks[idx].checked=Boolean(entry.substituido);
+          const opt=playerOptions(clubId,lineupExcludeSet(side,'sub',idx)).find(o=>o.id===matched.id);
+          if(opt)subCombos[idx].choose(opt,false);
+          updateRowPlayerMeta(subRows[idx],matched.id);
+          matchedCount++;
+        }else{
+          missing.push({...entry,id:`missing-${++missingEntrySeq}`,clubId,slotIndex:idx});
+        }
+      });
+      if(bucket.coach){
+        totalCount++;
+        const matchedCoach=matchLineupPerson(bucket.coach,clubId,new Set());
+        if(matchedCoach){
+          lineup[side].coachId=matchedCoach.id;
+          const opt=coachOptions(clubId).find(o=>o.id===matchedCoach.id);
+          if(opt)coachCombo.choose(opt,false);
+          updateRowPlayerMeta(coachRowEl,matchedCoach.id);
+          matchedCount++;
+        }else{
+          missing.push({...bucket.coach,id:`missing-${++missingEntrySeq}`,clubId,slotIndex:0});
+        }
+      }
+      syncLineupValidation();
+      return {matchedCount,totalCount,missing};
+    };
+
+    const setClub=newClubId=>{
+      if(lineup[side].clubId===newClubId){updateHeader();return}
+      lineup[side].clubId=newClubId||'';
+      unidentifiedLineupEntries=unidentifiedLineupEntries.filter(e=>e.side!==side);
+      renderMissingLineupPanel();
+      lineup[side].starters.forEach((s,i)=>{s.jogador_id='';s.substituido=false;starterCombos[i].clear(false);starterChecks[i].checked=false;updateRowPlayerMeta(starterRows[i],'')});
+      lineup[side].subs.forEach((s,i)=>{s.jogador_id='';s.substituido=false;subCombos[i].clear(false);subChecks[i].checked=false;subChecks[i].disabled=true;updateRowPlayerMeta(subRows[i],'')});
+      const autoCoachId=defaultCoachForClub(lineup[side].clubId);
+      lineup[side].coachId=autoCoachId;
+      if(autoCoachId){
+        const opt=coachOptions(lineup[side].clubId).find(c=>c.id===autoCoachId);
+        if(opt)coachCombo.choose(opt,false);
+        else{lineup[side].coachId='';coachCombo.clear(false)}
+      }else{
+        coachCombo.clear(false);
+      }
+      updateRowPlayerMeta(coachRowEl,lineup[side].coachId);
+      lineup[side].goals.forEach(g=>{g.jogador_id=''});
+      updateHeader();
+      renderGoalsList();
+    };
+
+    updateHeader();
+    renderGoalsList();
+    sideControllers[side]={setClub,renderGoalsList,syncLineupValidation,assignSlot,applyParsedSide};
+  }
+
+  setupTeamPanel('casa');
+  setupTeamPanel('fora');
+
+  let stadium=bindCombo(form,'estadio_id',()=>options('estadios'),preview);
+  function autoStadium(homeId){
+    if(!homeId){stadium.clear(false);preview();return}
+    const current=get('estadios',stadium.hidden.value);
+    if(current&&stadiumClubIds(current).includes(homeId)){preview();return}
+    const list=data.estadios.filter(s=>stadiumClubIds(s).includes(homeId));
+    const previous=data.jogos.filter(j=>j.casa_id===homeId&&list.some(s=>s.id===j.estadio_id)).sort((a,b)=>b.data.localeCompare(a.data)||a.id.localeCompare(b.id))[0];
+    const candidate=list.length===1?list[0]:previous?list.find(s=>s.id===previous.estadio_id):null;
+    if(candidate)stadium.choose(options('estadios').find(s=>s.id===candidate.id));
+    else stadium.clear(false);
+    preview();
+  }
+  let automaticAway=false;
+  function selectOnlyAway(){
+    const {camp,round,day}=scope();
+    if(!camp||!round.trim()||!day||!homeCombo.hidden.value||awayCombo.hidden.value)return;
+    const eligible=clubChoices(homeCombo.hidden.value);
+    if(eligible.length===1){
+      automaticAway=awayCombo.choose(eligible[0]);
+      if(automaticAway)sideControllers.fora.setClub(awayCombo.hidden.value);
+    }
+  }
+  function refreshClubSelections(){
+    const oldHome=homeCombo.hidden.value, oldAway=awayCombo.hidden.value;
+    if(automaticAway){awayCombo.clear(false);automaticAway=false;}
+    homeCombo.validateSelection();awayCombo.validateSelection();
+    if(oldHome!==homeCombo.hidden.value){stadium.clear(false);if(automaticAway){awayCombo.clear(false);automaticAway=false;}}
+    if(!awayCombo.hidden.value)automaticAway=false;
+    if(!edit)selectOnlyAway();
+    if(oldHome!==homeCombo.hidden.value)sideControllers.casa.setClub(homeCombo.hidden.value);
+    if(oldAway!==awayCombo.hidden.value)sideControllers.fora.setClub(awayCombo.hidden.value);
+    syncPositionsVisibility();
+    preview();
+  }
+  const campCombo=bindCombo(form,'campeonato_id',options('campeonatos'),refreshClubSelections,false,{onClear:refreshClubSelections});
+  if(!edit){
+    for(const key of ['data','campeonato_id','rodada']){
+      const button=form.querySelector(`[data-pin="${key}"]`), input=key==='campeonato_id'?campCombo.input:f.elements.namedItem(key);
+      const refresh=()=>{
+        const fixed=Boolean(pins[key]);
+        input.readOnly=fixed;
+        if(fixed)input.tabIndex=-1;else input.removeAttribute('tabindex');
+        button.setAttribute('aria-pressed',String(fixed));
+        button.textContent=fixed?'Fixado · soltar':'Fixar';
+        button.title=fixed?'Desafixar para alterar o campo':'Manter o valor nos próximos jogos';
+        if(fixed&&key==='campeonato_id')form.querySelector('[data-key="campeonato_id"] .combo-options').hidden=true;
+      };
+      button.onclick=()=>{
+        if(pins[key]){pins[key]=''}
+        else{
+          const value=key==='campeonato_id'?campCombo.hidden.value:input.value.trim();
+          if(!value){notify(key==='campeonato_id'?'Selecione um campeonato antes de fixar.':key==='data'?'Informe a data antes de fixar.':'Informe a rodada antes de fixar.',true);return}
+          pins[key]=value;
+          if(key!=='campeonato_id')input.value=value;
+        }
+        try{storePins(pins)}catch(e){notify('Não foi possível guardar a fixação neste navegador.',true)}
+        refresh();
+      };
+      refresh();
+    }
+  }
+  const scope=()=>({camp:campCombo.hidden.value,round:f.elements.namedItem('rodada').value,day:f.elements.namedItem('data').value});
+  const clubChoices=opponent=>{const {camp,round,day}=scope();return gameClubOptions(camp,opponent,round,day,edit)};
+  const homeCombo=bindCombo(form,'casa_id',()=>clubChoices(awayCombo.hidden.value),id=>{awayCombo.validateSelection();autoStadium(id);sideControllers.casa.setClub(id);selectOnlyAway()},false,{advance:()=>f.elements.namedItem('gols_casa').focus(),onClear:()=>{stadium.clear(false);if(automaticAway){awayCombo.clear(false);automaticAway=false;}awayCombo.validateSelection();sideControllers.casa.setClub('');sideControllers.fora.setClub(awayCombo.hidden.value);preview()}});
+  const awayCombo=bindCombo(form,'fora_id',()=>clubChoices(homeCombo.hidden.value),id=>{automaticAway=false;homeCombo.validateSelection();sideControllers.fora.setClub(id);preview()},false,{
+    advance:()=>{
+      if(!stadium.hidden.value)autoStadium(homeCombo.hidden.value);
+      if(stadium.hidden.value&&capacity(values()))publicInput.focus();
+      else stadium.input.focus();
+    },
+    onClear:()=>{automaticAway=false;homeCombo.validateSelection();sideControllers.fora.setClub('');preview()}
+  });
+  f.elements.namedItem('gols_fora').addEventListener('keydown',e=>{
+    if(e.key!=='Tab'||e.shiftKey||!awayCombo.hidden.value)return;
+    if(!stadium.hidden.value)autoStadium(homeCombo.hidden.value);
+    e.preventDefault();
+    if(stadium.hidden.value&&capacity(values()))publicInput.focus();
+    else stadium.input.focus();
+  });
+  f.elements.namedItem('gols_casa').addEventListener('input',()=>{sideControllers.casa.renderGoalsList();preview()});
+  f.elements.namedItem('gols_casa').addEventListener('change',()=>{sideControllers.casa.renderGoalsList();preview()});
+  f.elements.namedItem('gols_fora').addEventListener('input',()=>{sideControllers.fora.renderGoalsList();preview()});
+  f.elements.namedItem('gols_fora').addEventListener('change',()=>{sideControllers.fora.renderGoalsList();preview()});
+  form.querySelector('[data-new-stadium]').onclick=()=>openStadiumDialog(homeCombo.hidden.value,campCombo.hidden.value,row=>{
+    stadium.choose(options('estadios').find(option=>option.id===row.id));
+    preview();notify('Estádio cadastrado e selecionado.');publicInput.focus();
+  });
+  if(!edit&&homeCombo.hidden.value&&!stadium.hidden.value)autoStadium(homeCombo.hidden.value);
+  f.elements.namedItem('rodada').addEventListener('input',refreshClubSelections);
+  f.elements.namedItem('rodada').addEventListener('change',refreshClubSelections);
+  f.elements.namedItem('data').addEventListener('input',refreshClubSelections);
+  f.elements.namedItem('data').addEventListener('change',refreshClubSelections);
+  f.oninput=preview;
+  syncPositionsVisibility();
+  preview();
+  form.querySelector('[data-cancel]').addEventListener('click',()=>{edit=null;jogosView='list';notify('');render()});
+
+  const processLineupPaste=()=>{
+    const raw=lineupPasteEl.value;
+    if(!raw.trim()){
+      setLineupStatus('Cole as linhas da escalação antes de processar.',true);
+      lineupPasteEl.focus();
+      return;
+    }
+    const {sides,parsedCount}=parseLineupPaste(raw);
+    if(!parsedCount){
+      setLineupStatus('Não foi possível identificar nenhuma linha válida de escalação. Verifique o formato colado.',true);
+      lineupPasteEl.focus();
+      return;
+    }
+    const hasCasa=sides.casa.starters.length||sides.casa.subs.length||sides.casa.coach;
+    const hasFora=sides.fora.starters.length||sides.fora.subs.length||sides.fora.coach;
+    if(hasCasa&&!homeCombo.hidden.value&&sides.casa.clubName){
+      const matchedHome=matchClubByPastedName(sides.casa.clubName,clubChoices(awayCombo.hidden.value));
+      if(matchedHome){
+        homeCombo.choose(matchedHome,false);
+        awayCombo.validateSelection();
+        autoStadium(matchedHome.id);
+        sideControllers.casa.setClub(matchedHome.id);
+      }
+    }
+    if(hasFora&&!awayCombo.hidden.value&&sides.fora.clubName){
+      const matchedAway=matchClubByPastedName(sides.fora.clubName,clubChoices(homeCombo.hidden.value));
+      if(matchedAway){
+        automaticAway=false;
+        awayCombo.choose(matchedAway,false);
+        homeCombo.validateSelection();
+        sideControllers.fora.setClub(matchedAway.id);
+      }
+    }
+    if(hasCasa&&!homeCombo.hidden.value){
+      setLineupStatus(`Selecione o clube mandante (${sides.casa.clubName||'Casa'}) antes de processar a escalação.`,true);
+      homeCombo.input.focus();
+      return;
+    }
+    if(hasFora&&!awayCombo.hidden.value){
+      setLineupStatus(`Selecione o clube visitante (${sides.fora.clubName||'Fora'}) antes de processar a escalação.`,true);
+      awayCombo.input.focus();
+      return;
+    }
+    let totalMatched=0, totalEntries=0;
+    const nextMissing=[];
+    const sidesProcessed=[];
+    if(hasCasa){
+      const res=sideControllers.casa.applyParsedSide(sides.casa);
+      totalMatched+=res.matchedCount;
+      totalEntries+=res.totalCount;
+      nextMissing.push(...res.missing);
+      sidesProcessed.push('casa');
+    }
+    if(hasFora){
+      const res=sideControllers.fora.applyParsedSide(sides.fora);
+      totalMatched+=res.matchedCount;
+      totalEntries+=res.totalCount;
+      nextMissing.push(...res.missing);
+      sidesProcessed.push('fora');
+    }
+    unidentifiedLineupEntries=[
+      ...unidentifiedLineupEntries.filter(e=>!sidesProcessed.includes(e.side)),
+      ...nextMissing
+    ];
+    renderMissingLineupPanel();
+    preview();
+    if(unidentifiedLineupEntries.length){
+      setLineupStatus(`${totalMatched} de ${totalEntries} identificados. Cadastre ${unidentifiedLineupEntries.length===1?'o jogador não identificado':'os '+unidentifiedLineupEntries.length+' jogadores não identificados'} abaixo para liberar o salvamento.`,true);
+      notify(`Escalação parcialmente preenchida (${totalMatched}/${totalEntries}). Cadastre os jogadores não identificados para salvar.`,true);
+    }else{
+      lineupPasteEl.value='';
+      setLineupStatus(`Escalação preenchida automaticamente: ${totalMatched} de ${totalEntries} identificados.`);
+      notify(`Escalação preenchida com sucesso (${totalMatched}/${totalEntries} identificados).`);
+    }
+  };
+  lineupProcessBtn.onclick=processLineupPaste;
+  lineupPasteEl.addEventListener('paste',()=>{setTimeout(()=>{if(lineupPasteEl.value.trim())lineupProcessBtn.focus()},0)});
+  lineupPasteEl.addEventListener('keydown',e=>{
+    if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&lineupPasteEl.value.trim()){
+      e.preventDefault();
+      e.stopPropagation();
+      processLineupPaste();
+    }
+  });
+  const onGameSaveShortcut=e=>{
+    if(!f.isConnected){window.removeEventListener('keydown',onGameSaveShortcut);return}
+    if(!(e.ctrlKey||e.metaKey)||e.key!=='Enter')return;
+    if(document.querySelector('dialog[open]'))return;
+    if(e.target===lineupPasteEl&&lineupPasteEl.value.trim())return;
+    e.preventDefault();
+    if(document.activeElement&&f.contains(document.activeElement)&&document.activeElement.getAttribute?.('role')==='combobox'){
+      document.activeElement.blur();
+    }
+    f.requestSubmit();
+  };
+  window.addEventListener('keydown',onGameSaveShortcut);
+
+  const fail=msg=>{notify(msg,true);window.scrollTo({top:0,behavior:'smooth'})};
+  f.onsubmit=async e=>{
+    e.preventDefault();
+    if(unidentifiedLineupEntries.length){
+      const names=unidentifiedLineupEntries.map(it=>`${it.nome}${it.camisa?` (#${it.camisa})`:''}`).join(', ');
+      lineupMissingEl.scrollIntoView({behavior:'smooth',block:'center'});
+      return notify(`Não é possível salvar: cadastre primeiro ${unidentifiedLineupEntries.length===1?'o jogador não identificado':'os '+unidentifiedLineupEntries.length+' jogadores não identificados'}: ${names}.`,true);
+    }
+    const v=values();
+    if(!v.data||!v.rodada?.trim())return fail('Informe a data e a rodada da partida.');
+    if(['campeonato_id','casa_id','fora_id','estadio_id'].some(k=>!v[k]))return fail('Selecione campeonato, mandante, visitante e estádio nas listas.');
+    if(v.casa_id===v.fora_id)return fail('O mandante e o visitante precisam ser diferentes.');
+    if(!matchClubOptions(v.campeonato_id,v.fora_id).some(c=>c.id===v.casa_id)||!matchClubOptions(v.campeonato_id,v.casa_id).some(c=>c.id===v.fora_id))return fail('Os dois clubes precisam ser do país do campeonato.');
+    const blocked=roundClubIds(data.jogos,v.campeonato_id,v.rodada,v.data,edit);
+    if(blocked.has(v.casa_id)||blocked.has(v.fora_id))return fail('Um dos clubes já possui jogo cadastrado nesta rodada do campeonato.');
+    if(v.gols_casa===''||v.gols_fora===''||!Number.isInteger(Number(v.gols_casa))||Number(v.gols_casa)<0||!Number.isInteger(Number(v.gols_fora))||Number(v.gols_fora)<0)return fail('Informe placares válidos (números inteiros maiores ou iguais a zero).');
+    if(v.publico===''||!Number.isInteger(Number(v.publico))||Number(v.publico)<0||Number(v.publico)>2147483647)return fail('Informe um público válido.');
+    const cap=capacity(v);
+    if(!cap)return fail('Estádio sem capacidade válida.');
+
+    const roundTrim=v.rodada.trim();
+    const firstRound=isFirstRound(roundTrim);
+    let posCasa=null, posFora=null;
+    if(!firstRound){
+      posCasa=Number(v.posicao_casa);posFora=Number(v.posicao_fora);
+      if(!v.posicao_casa||!v.posicao_fora||!Number.isInteger(posCasa)||posCasa<1||!Number.isInteger(posFora)||posFora<1){
+        return fail('Informe a posição do mandante e a posição do visitante na tabela (obrigatório a partir da 2ª rodada).');
+      }
+    }
+
+    const golsCasa=Number(v.gols_casa), golsFora=Number(v.gols_fora);
+    const formacaoCasa=lineup.casa.formation.trim(), formacaoFora=lineup.fora.formation.trim();
+    if(!formacaoCasa)return fail('Informe a formação tática do time mandante.');
+    if(!formacaoFora)return fail('Informe a formação tática do time visitante.');
+
+    const lineupRows=[], goalRows=[];
+    for(const side of ['casa','fora']){
+      const label=side==='casa'?'Mandante':'Visitante';
+      const clubId=side==='casa'?v.casa_id:v.fora_id;
+      const expectedGoals=side==='casa'?golsCasa:golsFora;
+      const st=lineup[side];
+      const starters=st.starters.map(s=>s.jogador_id);
+      if(starters.some(id=>!id))return fail(`${label}: informe obrigatoriamente todos os 11 jogadores titulares.`);
+      const starterSet=new Set(starters);
+      if(starterSet.size!==11)return fail(`${label}: não é permitido repetir jogadores entre os 11 titulares.`);
+      const subs=st.subs.map(s=>s.jogador_id).filter(Boolean);
+      const subSet=new Set(subs);
+      if(subSet.size!==subs.length)return fail(`${label}: não é permitido repetir jogadores entre os reservas.`);
+      if(subs.some(id=>starterSet.has(id)))return fail(`${label}: um jogador titular não pode aparecer também como reserva.`);
+      const allTeamPlayerIds=[...starters,...subs];
+      if(allTeamPlayerIds.some(id=>get('jogadores',id)?.clube_id!==clubId))return fail(`${label}: todos os jogadores escalados devem pertencer ao clube.`);
+      if(st.coachId){
+        const coach=get('jogadores',st.coachId);
+        if(!coach||coach.clube_id!==clubId)return fail(`${label}: o técnico selecionado deve pertencer ao clube.`);
+      }
+
+      const checkedSubs=st.starters.filter(s=>s.substituido).length+st.subs.filter(s=>s.jogador_id&&s.substituido).length;
+      if(checkedSubs!==subs.length){
+        return fail(`${label}: você marcou ${checkedSubs} jogador(es) substituído(s), mas informou ${subs.length} reserva(s). As quantidades devem ser iguais.`);
+      }
+
+      const ownGoals=Number(st.ownGoals);
+      if(!Number.isInteger(ownGoals)||ownGoals<0)return fail(`${label}: informe um valor válido para gols contra.`);
+      if(ownGoals>expectedGoals)return fail(`${label}: os gols contra (${ownGoals}) não podem exceder os gols do time (${expectedGoals}).`);
+
+      const neededPlayerGoals=expectedGoals-ownGoals;
+      const activeGoals=st.goals.filter(g=>g.jogador_id||g.gols>0);
+      if(neededPlayerGoals===0){
+        if(activeGoals.length)return fail(`${label}: não deve haver autores de gol quando o saldo de gols de jogadores é 0.`);
+      }else{
+        if(!st.goals.length)return fail(`${label}: informe os autores dos ${neededPlayerGoals} gol(s).`);
+        const scorerSet=new Set();
+        let sumGoals=0;
+        const participantSet=new Set(allTeamPlayerIds);
+        for(const g of st.goals){
+          if(!g.jogador_id)return fail(`${label}: selecione o jogador em todas as linhas de gol.`);
+          if(!participantSet.has(g.jogador_id))return fail(`${label}: apenas jogadores escalados na partida podem ser informados como autores de gol.`);
+          if(scorerSet.has(g.jogador_id))return fail(`${label}: não repita o mesmo autor de gol; informe a quantidade total de gols na mesma linha.`);
+          if(!Number.isInteger(g.gols)||g.gols<1)return fail(`${label}: informe uma quantidade válida de gols para cada autor.`);
+          scorerSet.add(g.jogador_id);
+          sumGoals+=g.gols;
+          goalRows.push({clube_id:clubId,jogador_id:g.jogador_id,lado:side,gols:g.gols});
+        }
+        if(sumGoals!==neededPlayerGoals){
+          return fail(`${label}: a soma dos gols dos autores (${sumGoals}) + gols contra (${ownGoals}) deve ser igual ao placar do time (${expectedGoals}).`);
+        }
+      }
+
+      st.starters.forEach((s,idx)=>lineupRows.push({clube_id:clubId,jogador_id:s.jogador_id,lado:side,tipo:'titular',substituido:Boolean(s.substituido),ordem:idx+1}));
+      st.subs.filter(s=>s.jogador_id).forEach((s,idx)=>lineupRows.push({clube_id:clubId,jogador_id:s.jogador_id,lado:side,tipo:'reserva',substituido:Boolean(s.substituido),ordem:idx+1}));
+    }
+
+    const gamePayload={
+      data:v.data,
+      campeonato_id:v.campeonato_id,
+      rodada:roundTrim,
+      casa_id:v.casa_id,
+      fora_id:v.fora_id,
+      estadio_id:v.estadio_id,
+      gols_casa:golsCasa,
+      gols_fora:golsFora,
+      publico:Number(v.publico),
+      capacidade:cap,
+      posicao_casa:posCasa,
+      posicao_fora:posFora,
+      formacao_casa:formacaoCasa,
+      formacao_fora:formacaoFora,
+      gols_contra_casa:Number(lineup.casa.ownGoals)||0,
+      gols_contra_fora:Number(lineup.fora.ownGoals)||0
+    };
+    const hasCoachColumns=data.jogos.some(j=>Object.prototype.hasOwnProperty.call(j,'tecnico_casa_id'))||Boolean(lineup.casa.coachId||lineup.fora.coachId);
+    if(hasCoachColumns){
+      gamePayload.tecnico_casa_id=lineup.casa.coachId||null;
+      gamePayload.tecnico_fora_id=lineup.fora.coachId||null;
+    }
+    if(gamePayload.publico>cap){
+      $('#warning-text').textContent=`A ocupação calculada é ${pct(gamePayload.publico*100/cap)}. Deseja salvar mesmo assim?`;
+      const dialog=$('#warning');
+      $('#cancel-warning').onclick=()=>dialog.close();
+      $('#confirm-warning').onclick=()=>{dialog.close();saveGameWithLineup(gamePayload,lineupRows,goalRows)};
+      dialog.showModal();
+    }else{
+      await saveGameWithLineup(gamePayload,lineupRows,goalRows);
+    }
+  };
+}
+function pageWindow(total,requested,pageSize){const pages=Math.max(1,Math.ceil(total/pageSize)),current=Math.min(pages,Math.max(1,requested));return {pages,current,start:(current-1)*pageSize,end:Math.min(total,current*pageSize)}}
+function gamePageWindow(total,requested){return pageWindow(total,requested,GAME_PAGE_SIZE)}
+function renderGameList(){
+  const previous=content.querySelector('#game-list');
+  const all=filtered().sort((a,b)=>b.data.localeCompare(a.data)||a.id.localeCompare(b.id));
+  const {pages,current,start,end}=gamePageWindow(all.length,gamePage);gamePage=current;
+  const rows=all.slice(start,end).map(j=>[date(j.data),esc(name('campeonatos',j.campeonato_id)),esc(j.rodada),esc(name('clubes',j.casa_id)),fmt(j.gols_casa),fmt(j.gols_fora),esc(name('clubes',j.fora_id)),esc(name('estadios',j.estadio_id)),fmt(j.publico),`<span class="${j.ocupacao>100?'warn':''}">${pct(j.ocupacao)}</span>`,esc(j.vencedor_id?name('clubes',j.vencedor_id):'Empate'),j._pending?'<span class="saving-pill">Salvando…</span>':actions(j)]);
+  const p=table(['Data','Campeonato','Rodada','Casa','Gols casa','Gols fora','Fora','Estádio','Público','Tx. ocupação','Vencedor','Ações'],rows);p.id='game-list';
+  if(previous)previous.replaceWith(p);
+  bindActions(p,'jogos');
+  const nav=document.createElement('div');nav.className='pagination';nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Paginação de jogos');
+  nav.innerHTML=`<span class="pagination-summary" role="status">Mostrando ${fmt(all.length?start+1:0)}–${fmt(end)} de ${fmt(all.length)} jogos</span><div class="pagination-controls"><button type="button" class="secondary" data-step="first" ${current===1?'disabled':''} aria-label="Primeira página">Primeira</button><button type="button" class="secondary" data-step="prev" ${current===1?'disabled':''}>Anterior</button><span class="page-indicator">Página ${fmt(current)} de ${fmt(pages)}</span><button type="button" class="secondary" data-step="next" ${current===pages?'disabled':''}>Próxima</button><button type="button" class="secondary" data-step="last" ${current===pages?'disabled':''} aria-label="Última página">Última</button></div>`;
+  nav.querySelectorAll('button').forEach(b=>b.onclick=()=>{gamePage=({first:1,prev:current-1,next:current+1,last:pages})[b.dataset.step];renderGameList()});p.append(nav);
+}
+
+function championshipTeamCount(campId,year=''){
+  const seasonGames=data.jogos.filter(j=>j.campeonato_id===campId&&(!year||j.data.startsWith(year)));
+  const campGames=seasonGames.length?seasonGames:data.jogos.filter(j=>j.campeonato_id===campId);
+  const teams=new Set(campGames.flatMap(j=>[j.casa_id,j.fora_id])).size;
+  const maxPos=Math.max(0,...campGames.flatMap(j=>[Number(j.posicao_casa)||0,Number(j.posicao_fora)||0]));
+  const size=Math.max(teams,maxPos);
+  if(size>=5)return size;
+  const camp=get('campeonatos',campId);
+  const countryClubs=camp?data.clubes.filter(c=>normalizeText(c.pais)===normalizeText(camp.pais)).length:0;
+  return countryClubs>=5?countryClubs:20;
+}
+function ageOnDate(birthDate,refDate){
+  if(!birthDate||!refDate)return null;
+  const [by,bm,bd]=String(birthDate).split('-').map(Number);
+  const [ry,rm,rd]=String(refDate).split('-').map(Number);
+  if(!by||!bm||!bd||!ry||!rm||!rd)return null;
+  const bMs=Date.UTC(by,bm-1,bd), rMs=Date.UTC(ry,rm-1,rd);
+  if(Number.isNaN(bMs)||Number.isNaN(rMs)||rMs<bMs)return null;
+  return (rMs-bMs)/(365.2425*86400000);
+}
+function computeClubAgeStats(clubId,games){
+  let allSum=0,allCount=0,allGames=0;
+  let startSum=0,startCount=0,startGames=0;
+  let subSum=0,subCount=0,subGames=0;
+  const youngerArr=[], olderArr=[], equalArr=[];
+  const byGame=group(data.jogo_jogadores,r=>r.jogo_id);
+  for(const j of games){
+    const rows=byGame.get(j.id)||[];
+    const isHome=j.casa_id===clubId;
+    const oppId=isHome?j.fora_id:j.casa_id;
+    const clubRows=rows.filter(r=>r.clube_id===clubId);
+    const oppRows=rows.filter(r=>r.clube_id===oppId);
+    const clubAllAges=clubRows.map(r=>ageOnDate(get('jogadores',r.jogador_id)?.data_nascimento,j.data)).filter(a=>a!==null);
+    const clubStartAges=clubRows.filter(r=>r.tipo==='titular').map(r=>ageOnDate(get('jogadores',r.jogador_id)?.data_nascimento,j.data)).filter(a=>a!==null);
+    const clubSubAges=clubRows.filter(r=>r.tipo==='reserva').map(r=>ageOnDate(get('jogadores',r.jogador_id)?.data_nascimento,j.data)).filter(a=>a!==null);
+    const oppAllAges=oppRows.map(r=>ageOnDate(get('jogadores',r.jogador_id)?.data_nascimento,j.data)).filter(a=>a!==null);
+
+    if(clubAllAges.length){allGames++;allCount+=clubAllAges.length;allSum+=clubAllAges.reduce((s,a)=>s+a,0)}
+    if(clubStartAges.length){startGames++;startCount+=clubStartAges.length;startSum+=clubStartAges.reduce((s,a)=>s+a,0)}
+    if(clubSubAges.length){subGames++;subCount+=clubSubAges.length;subSum+=clubSubAges.reduce((s,a)=>s+a,0)}
+
+    if(clubAllAges.length&&oppAllAges.length){
+      const clubAvg=clubAllAges.reduce((s,a)=>s+a,0)/clubAllAges.length;
+      const oppAvg=oppAllAges.reduce((s,a)=>s+a,0)/oppAllAges.length;
+      const gf=isHome?Number(j.gols_casa):Number(j.gols_fora);
+      const ga=isHome?Number(j.gols_fora):Number(j.gols_casa);
+      const res=gf>ga?'v':gf===ga?'e':'d';
+      if(clubAvg<oppAvg-1e-6)youngerArr.push({res});
+      else if(clubAvg>oppAvg+1e-6)olderArr.push({res});
+      else equalArr.push({res});
+    }
+  }
+  return {
+    participated:{avg:allCount?allSum/allCount:null,count:allCount,games:allGames},
+    starters:{avg:startCount?startSum/startCount:null,count:startCount,games:startGames},
+    subs:{avg:subCount?subSum/subCount:null,count:subCount,games:subGames},
+    younger:recordBucket(youngerArr),
+    older:recordBucket(olderArr),
+    equal:recordBucket(equalArr)
+  };
+}
+function recordBucket(arr){
+  const jogos=arr.length;
+  const v=arr.filter(x=>x.res==='v').length;
+  const e=arr.filter(x=>x.res==='e').length;
+  const d=arr.filter(x=>x.res==='d').length;
+  return {jogos,v,e,d,winPct:jogos?v*100/jogos:null};
+}
+function clubes(){
+  content.innerHTML='';
+  const campItems=options('campeonatos');
+  const clubItems=matchClubOptions(filter.camp);
+  if(!clubItems.length){
+    panel('<div class="empty">Cadastre clubes para consultar as estatísticas por posição na tabela.</div>');
+    return;
+  }
+  if(!clubStatsId||!clubItems.some(c=>c.id===clubStatsId)){
+    const withPos=new Set(data.jogos.filter(j=>Number.isInteger(j.posicao_casa)&&Number.isInteger(j.posicao_fora)&&(!filter.camp||j.campeonato_id===filter.camp)).flatMap(j=>[j.casa_id,j.fora_id]));
+    const withGames=new Set(data.jogos.filter(j=>!filter.camp||j.campeonato_id===filter.camp).flatMap(j=>[j.casa_id,j.fora_id]));
+    clubStatsId=(clubItems.find(c=>withPos.has(c.id))||clubItems.find(c=>withGames.has(c.id))||clubItems[0]).id;
+  }
+  const years=[...new Set(data.jogos.filter(j=>(!filter.camp||j.campeonato_id===filter.camp)&&(j.casa_id===clubStatsId||j.fora_id===clubStatsId)).map(j=>j.data.slice(0,4)))].sort().reverse();
+  if(filter.year&&!years.includes(filter.year))filter.year='';
+
+  const div=document.createElement('div');
+  div.className='filters';
+  div.innerHTML=combo('Clube','club_stats',clubItems,clubStatsId,false)+combo('Campeonato','camp',campItems,filter.camp,true)+`<label>Ano<select id="year"><option value="">Todos</option>${years.map(y=>`<option ${filter.year===y?'selected':''}>${y}</option>`).join('')}</select></label>`+'<button class="secondary" type="button" id="clearfilters">Limpar filtros</button>';
+  content.append(div);
+
+  const clubCombo=bindCombo(div,'club_stats',clubItems,v=>{clubStatsId=v;render()},false,{
+    restoreOnEmpty:()=>{const cur=clubItems.find(c=>c.id===clubStatsId);if(cur)clubCombo.choose(cur,false)}
+  });
+  bindCombo(div,'camp',campItems,v=>{filter.camp=v;filter.year='';render()},true);
+  div.querySelector('#year').onchange=e=>{filter.year=e.target.value;render()};
+  div.querySelector('#clearfilters').onclick=()=>{filter.camp='';filter.year='';render()};
+
+  const clubObj=get('clubes',clubStatsId);
+  const allClubGames=data.jogos.filter(j=>(j.casa_id===clubStatsId||j.fora_id===clubStatsId)&&(!filter.camp||j.campeonato_id===filter.camp)&&(!filter.year||j.data.startsWith(filter.year)));
+  const entries=allClubGames
+    .filter(j=>Number.isInteger(j.posicao_casa)&&j.posicao_casa>=1&&Number.isInteger(j.posicao_fora)&&j.posicao_fora>=1)
+    .map(j=>{
+      const isHome=j.casa_id===clubStatsId;
+      const clubPos=isHome?j.posicao_casa:j.posicao_fora;
+      const oppPos=isHome?j.posicao_fora:j.posicao_casa;
+      const gf=isHome?Number(j.gols_casa):Number(j.gols_fora);
+      const ga=isHome?Number(j.gols_fora):Number(j.gols_casa);
+      const res=gf>ga?'v':gf===ga?'e':'d';
+      const campSize=championshipTeamCount(j.campeonato_id,j.data.slice(0,4));
+      return {game:j,clubPos,oppPos,res,campSize,bottom5Start:Math.max(1,campSize-4)};
+    });
+
+  const ctx=document.createElement('div');
+  ctx.className='context-bar';
+  ctx.innerHTML=`<span class="context-badge">${img(clubObj)}${esc(clubObj?.nome||'—')}</span><span>Base: <strong>${fmt(entries.length)}</strong> ${entries.length===1?'jogo':'jogos'} com posição informada${allClubGames.length!==entries.length?` (de ${fmt(allClubGames.length)} no filtro; rodada 1 não possui posição)`:''}</span>`;
+  content.append(ctx);
+
+  const above=recordBucket(entries.filter(x=>x.oppPos<x.clubPos));
+  const below=recordBucket(entries.filter(x=>x.oppPos>x.clubPos));
+  const top5=recordBucket(entries.filter(x=>x.oppPos<=5));
+  const bottom5=recordBucket(entries.filter(x=>x.oppPos>=x.bottom5Start));
+  const sizes=[...new Set(entries.map(x=>x.campSize))];
+  const bottom5Range=sizes.length===1?`${Math.max(1,sizes[0]-4)}º ao ${sizes[0]}º`:'5 últimos de cada campeonato';
+
+  const cardSub=(b,extra='')=>b.jogos?`${fmt(b.v)}V · ${fmt(b.e)}E · ${fmt(b.d)}D (${fmt(b.jogos)} ${b.jogos===1?'jogo':'jogos'})${extra?' · '+extra:''}`:(extra||'Sem jogos');
+  metrics([
+    ['% vitórias vs acima',above.winPct===null?'—':pct(above.winPct),{sub:cardSub(above)}],
+    ['% vitórias vs abaixo',below.winPct===null?'—':pct(below.winPct),{sub:cardSub(below)}],
+    ['% vitórias vs 5 primeiros',top5.winPct===null?'—':pct(top5.winPct),{sub:cardSub(top5,'1º ao 5º')}],
+    ['% vitórias vs 5 últimos',bottom5.winPct===null?'—':pct(bottom5.winPct),{sub:cardSub(bottom5,bottom5Range)}]
+  ]);
+
+  const summaryRows=[
+    ['Adversários acima na tabela',above],
+    ['Adversários abaixo na tabela',below],
+    ['Entre os 5 primeiros (1º ao 5º)',top5],
+    [`Entre os 5 últimos (${bottom5Range})`,bottom5]
+  ].map(([label,b])=>[esc(label),fmt(b.jogos),fmt(b.v),fmt(b.e),fmt(b.d),b.winPct===null?'—':pct(b.winPct)]);
+  const summaryPanel=panel(`<h2>Resumo por faixa na tabela</h2><div class="scroll"><table><thead><tr><th>Cenário</th><th>Jogos</th><th>Vitórias</th><th>Empates</th><th>Derrotas</th><th>% Vitórias</th></tr></thead><tbody>${summaryRows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+  summaryPanel.id='club-range-summary';
+
+  const byPos=[...group(entries,x=>x.oppPos)].map(([pos,arr])=>{
+    const b=recordBucket(arr);
+    return {
+      values:{pos,jogos:b.jogos,v:b.v,e:b.e,d:b.d,winPct:b.winPct??-1},
+      cells:[`${pos}º lugar`,fmt(b.jogos),fmt(b.v),fmt(b.e),fmt(b.d),pct(b.winPct)]
+    };
+  });
+  const posCols=[
+    {key:'pos',label:'Posição do adversário',type:'number',defaultDir:'asc'},
+    {key:'jogos',label:'Jogos',type:'number',defaultDir:'desc'},
+    {key:'v',label:'Vitórias',type:'number',defaultDir:'desc'},
+    {key:'e',label:'Empates',type:'number',defaultDir:'desc'},
+    {key:'d',label:'Derrotas',type:'number',defaultDir:'desc'},
+    {key:'winPct',label:'% Vitórias',type:'number',defaultDir:'desc'}
+  ];
+  const heading=document.createElement('h2');
+  heading.textContent='Desempenho contra cada posição da tabela';
+  heading.style.margin='22px 0 12px';
+  content.append(heading);
+  const renderPosTable=()=>{
+    const prev=content.querySelector('#club-pos-table');
+    const {panel:tp}=sortableTable({
+      id:'club-pos-table',
+      columns:posCols,
+      rows:byPos,
+      sort:clubPosSort,
+      onSort:next=>{clubPosSort=next;renderPosTable()}
+    });
+    if(prev)prev.replaceWith(tp);
+  };
+  renderPosTable();
+
+  const ageStats=computeClubAgeStats(clubStatsId,allClubGames);
+  const ageHeading=document.createElement('h2');
+  ageHeading.textContent='Idade do elenco nas partidas';
+  ageHeading.style.margin='26px 0 12px';
+  content.append(ageHeading);
+
+  const fmtAge=v=>v===null?'—':`${fmt(v,2)} anos`;
+  const ageSub=(s,unit)=>s.games?`${fmt(s.games)} ${s.games===1?'jogo':'jogos'} · ${fmt(s.count)} ${unit}`:'Sem escalações cadastradas';
+  metrics([
+    ['Média de idade (participaram)',fmtAge(ageStats.participated.avg),{sub:ageSub(ageStats.participated,'participações')}],
+    ['Média de idade (titulares)',fmtAge(ageStats.starters.avg),{sub:ageSub(ageStats.starters,'titulares')}],
+    ['Média de idade (reservas)',fmtAge(ageStats.subs.avg),{sub:ageSub(ageStats.subs,'entradas')}],
+    ['% vitórias (time mais jovem)',ageStats.younger.winPct===null?'—':pct(ageStats.younger.winPct),{sub:cardSub(ageStats.younger)}],
+    ['% vitórias (time mais velho)',ageStats.older.winPct===null?'—':pct(ageStats.older.winPct),{sub:cardSub(ageStats.older)}]
+  ]);
+
+  const ageCompRows=[
+    ['Time mais jovem que o adversário',ageStats.younger],
+    ['Time mais velho que o adversário',ageStats.older],
+    ...(ageStats.equal.jogos?[['Mesma média de idade do adversário',ageStats.equal]]:[])
+  ].map(([label,b])=>[esc(label),fmt(b.jogos),fmt(b.v),fmt(b.e),fmt(b.d),b.winPct===null?'—':pct(b.winPct)]);
+  const agePanel=panel(`<h2>Vitórias por comparação de idade contra o adversário</h2><div class="scroll"><table><thead><tr><th>Cenário</th><th>Jogos</th><th>Vitórias</th><th>Empates</th><th>Derrotas</th><th>% Vitórias</th></tr></thead><tbody>${ageCompRows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+  agePanel.id='club-age-summary';
+}
+
+const metricNames={jogos:'Jogos',media:'Média público',total:'Público total',max:'Maior público',min:'Menor público',ocup:'Média tx. ocupação'};
+const campMetricNames={media:'Média de público',total:'Público total',ocup:'Taxa de ocupação média',max:'Maior público',min:'Menor público'};
+function stats(js){if(!js.length)return {jogos:0,media:0,total:0,max:0,min:0,ocup:0};const total=js.reduce((s,j)=>s+j.publico,0),max=js.reduce((a,b)=>a.publico>=b.publico?a:b),min=js.reduce((a,b)=>a.publico<=b.publico?a:b);return {jogos:js.length,media:total/js.length,total,max:max.publico,min:min.publico,ocup:js.reduce((s,j)=>s+Number(j.ocupacao),0)/js.length,maxJ:max,minJ:min}}
+function describe(j){return j?`${name('clubes',j.casa_id)} ${j.gols_casa} x ${j.gols_fora} ${name('clubes',j.fora_id)} · ${date(j.data)} · ${name('campeonatos',j.campeonato_id)}`:''}
+function shortMatch(j){return j?`${name('clubes',j.casa_id)} ${j.gols_casa}x${j.gols_fora} ${name('clubes',j.fora_id)}`:''}
+function statCells(s){return [fmt(s.jogos),fmt(s.media),fmt(s.total),`<span title="${esc(describe(s.maxJ))}">${fmt(s.max)}</span>`,`<span title="${esc(describe(s.minJ))}">${fmt(s.min)}</span>`,pct(s.ocup)]}
+function group(js,key){let m=new Map();for(const j of js){const k=key(j);if(!m.has(k))m.set(k,[]);m.get(k).push(j)}return m}
+function sortTableRows(rows,columns,sort){
+  const firstSortable=columns.find(c=>c.sortable!==false)||columns[0];
+  const col=columns.find(c=>c.key===sort.key&&c.sortable!==false)||firstSortable,dir=sort.dir==='asc'?1:-1,fallbackKey=firstSortable.key;
+  return rows.slice().sort((a,b)=>{
+    const av=a.values[col.key],bv=b.values[col.key];
+    const aEmpty=av==null||av==='',bEmpty=bv==null||bv==='';
+    if(aEmpty!==bEmpty)return aEmpty?1:-1;
+    const diff=col.type==='string'?String(av??'').localeCompare(String(bv??''),'pt-BR',{numeric:true}):Number(av??0)-Number(bv??0);
+    if(diff!==0)return diff*dir;
+    return String(a.values[fallbackKey]??'').localeCompare(String(b.values[fallbackKey]??''),'pt-BR',{numeric:true});
+  });
+}
+function sortableTable({id='',columns,rows,sort,onSort,pagination=null}){
+  const sorted=sortTableRows(rows,columns,sort);
+  let visible=sorted,pageInfo=null;
+  if(pagination){
+    pageInfo=pageWindow(sorted.length,pagination.currentPage,pagination.pageSize);
+    visible=sorted.slice(pageInfo.start,pageInfo.end);
+  }
+  const headHtml=columns.map(col=>{
+    const cls=col.className?` ${col.className}`:'';
+    if(col.sortable===false)return `<th${cls?` class="${esc(col.className)}"`:''}>${col.headerHtml??esc(col.label)}</th>`;
+    const active=sort.key===col.key;
+    const ariaSort=active?(sort.dir==='asc'?'ascending':'descending'):'none';
+    const icon=active?(sort.dir==='asc'?'▲':'▼'):'⇅';
+    return `<th class="sort${active?' sort-active':''}${cls}" aria-sort="${ariaSort}"><button type="button" class="sort-btn" data-sort="${esc(col.key)}">${esc(col.label)}<span class="sort-icon" aria-hidden="true">${icon}</span></button></th>`;
+  }).join('');
+  const bodyHtml=visible.map(row=>`<tr${row.className?` class="${esc(row.className)}"`:''}>${row.cells.map((x,i)=>{const colCls=columns[i]?.className;return `<td${colCls?` class="${esc(colCls)}"`:''}>${x}</td>`}).join('')}</tr>`).join('');
+  const p=panel(`<div class="scroll"><table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table>${visible.length?'':'<div class="empty">Nenhum registro encontrado.</div>'}</div>`);
+  if(id)p.id=id;
+  p.querySelectorAll('[data-sort]').forEach(btn=>{
+    btn.onclick=()=>{
+      const key=btn.dataset.sort,col=columns.find(c=>c.key===key);
+      const nextDir=sort.key===key?(sort.dir==='asc'?'desc':'asc'):(col?.defaultDir||'desc');
+      onSort({key,dir:nextDir});
+    };
+  });
+  if(pagination&&pageInfo){
+    const {pages,current,start,end}=pageInfo;
+    const nav=document.createElement('div');nav.className='pagination';nav.setAttribute('role','navigation');nav.setAttribute('aria-label',pagination.ariaLabel||'Paginação');
+    nav.innerHTML=`<span class="pagination-summary" role="status">Mostrando ${fmt(sorted.length?start+1:0)}–${fmt(end)} de ${fmt(sorted.length)} ${esc(pagination.itemLabel)}</span><div class="pagination-controls"><button type="button" class="secondary" data-step="first" ${current===1?'disabled':''} aria-label="Primeira página">Primeira</button><button type="button" class="secondary" data-step="prev" ${current===1?'disabled':''}>Anterior</button><span class="page-indicator">Página ${fmt(current)} de ${fmt(pages)}</span><button type="button" class="secondary" data-step="next" ${current===pages?'disabled':''}>Próxima</button><button type="button" class="secondary" data-step="last" ${current===pages?'disabled':''} aria-label="Última página">Última</button></div>`;
+    nav.querySelectorAll('button').forEach(b=>b.onclick=()=>pagination.onPageChange(({first:1,prev:current-1,next:current+1,last:pages})[b.dataset.step]));
+    p.append(nav);
+  }
+  return {panel:p,sorted,pageInfo};
+}
+function chart(points,title,metric,opts={}){
+  const labelName=opts.metricLabel||campMetricNames[metric]||metricNames[metric]||'';
+  const emptyText=opts.emptyText||'Cadastre partidas para visualizar a evolução.';
+  const p=panel(`<h2>${esc(title)}</h2><p>${esc(labelName)} · passe o mouse sobre os pontos para consultar valores.</p><div class="scroll chart-wrap"></div>`);
+  if(!points.length){p.querySelector('.chart-wrap').innerHTML=`<div class="empty">${esc(emptyText)}</div>`;return p}
+  const gap=opts.pointGap||68,maxLabelLen=opts.maxLabelLen||15;
+  const W=Math.max(680,points.length*gap+110),H=280,pad=70,top=28,bottom=52;
+  const max=Math.max(1,...points.map(x=>x.value))*1.12;
+  const xx=i=>pad+(points.length===1?(W-pad-30)/2:i*(W-pad-30)/(points.length-1));
+  const yy=v=>H-bottom-v*(H-bottom-top)/max;
+  const fmtVal=v=>metric==='ocup'?pct(v):fmt(v);
+  const showValues=Boolean(opts.showValues&&points.length<=12);
+  let svg=`<svg class="chart" viewBox="0 0 ${W} ${H}" style="min-width:${Math.min(W,1400)}px" role="img" aria-label="${esc(title)}">`;
+  for(let i=0;i<=4;i++){
+    const y=yy(max*i/4);
+    svg+=`<line x1="${pad}" y1="${y}" x2="${W-30}" y2="${y}"/><text x="${pad-8}" y="${y+4}" text-anchor="end">${fmtVal(max*i/4)}</text>`;
+  }
+  svg+=`<polyline points="${points.map((pt,i)=>`${xx(i)},${yy(pt.value)}`).join(' ')}"/>`;
+  points.forEach((pt,i)=>{
+    const cx=xx(i),cy=yy(pt.value),tip=`${pt.label}: ${fmtVal(pt.value)}${pt.detail?'\n'+pt.detail:''}`;
+    const shortLabel=pt.label.length>maxLabelLen?pt.label.slice(0,maxLabelLen-2)+'…':pt.label;
+    svg+=`<circle cx="${cx}" cy="${cy}" r="5"><title>${esc(tip)}</title></circle>`;
+    if(showValues)svg+=`<text class="chart-value" x="${cx}" y="${cy-10}" text-anchor="middle">${esc(fmtVal(pt.value))}</text>`;
+    svg+=`<text x="${cx}" y="${H-18}" text-anchor="middle"><title>${esc(pt.label)}</title>${esc(shortLabel)}</text>`;
+  });
+  p.querySelector('.chart-wrap').innerHTML=svg+'</svg>';
+  return p;
+}
+function campYearsFor(campId){return [...new Set(data.jogos.filter(j=>j.campeonato_id===campId).map(j=>j.data.slice(0,4)))].sort().reverse()}
+function resolveRoundCamp(){
+  if(roundCamp&&get('campeonatos',roundCamp))return roundCamp;
+  const allCamps=options('campeonatos');
+  if(!allCamps.length)return '';
+  const campsWithGames=new Set(data.jogos.map(j=>j.campeonato_id));
+  return (allCamps.find(c=>campsWithGames.has(c.id))||allCamps[0]).id;
+}
+function analise(){
+  content.innerHTML='';
+  tabs([['clubes','Clube'],['campeonatos','Campeonato'],['rodadas','Rodada a Rodada']],audience,v=>{
+    audience=v;
+    clubPage=1;
+    if(v==='campeonatos'){
+      filter.club='';
+      if(!campMetricNames[filter.metric])filter.metric='media';
+    }
+    if(v==='rodadas'){
+      if(filter.camp&&get('campeonatos',filter.camp))roundCamp=filter.camp;
+      roundCamp=resolveRoundCamp();
+      if(filter.club&&!matchClubOptions(roundCamp).some(x=>x.id===filter.club))filter.club='';
+      if(filter.year&&!campYearsFor(roundCamp).includes(filter.year))filter.year='';
+    }
+    render();
+  });
+
+  if(audience==='clubes'){
+    filters({club:true,metric:true,metricOptions:metricNames});
+    let js=filtered();
+    if(filter.club)js=js.filter(j=>j.casa_id===filter.club);
+    const s=stats(js);
+    metrics([['Jogos',fmt(s.jogos)],['Média público',js.length?fmt(s.media):'—'],['Público total',fmt(s.total)],['Média ocupação',js.length?pct(s.ocup):'—']]);
+    const clubCols=[
+      {key:'nome',label:'Clube',type:'string',defaultDir:'asc'},
+      {key:'jogos',label:'Jogos',type:'number',defaultDir:'desc'},
+      {key:'media',label:'Média público',type:'number',defaultDir:'desc'},
+      {key:'total',label:'Público total',type:'number',defaultDir:'desc'},
+      {key:'max',label:'Maior público',type:'number',defaultDir:'desc'},
+      {key:'min',label:'Menor público',type:'number',defaultDir:'desc'},
+      {key:'ocup',label:'Média tx. ocupação',type:'number',defaultDir:'desc'}
+    ];
+    const clubRows=[...group(js,j=>j.casa_id)].map(([id,arr])=>{
+      const st=stats(arr),clubName=name('clubes',id);
+      return {
+        values:{nome:clubName,jogos:st.jogos,media:st.media,total:st.total,max:st.max,min:st.min,ocup:st.ocup},
+        cells:[img(get('clubes',id))+esc(clubName),...statCells(st)]
+      };
+    });
+    const renderClubTable=()=>{
+      const prev=content.querySelector('#club-table');
+      const {panel:p,pageInfo}=sortableTable({
+        id:'club-table',
+        columns:clubCols,
+        rows:clubRows,
+        sort:clubSort,
+        onSort:next=>{clubSort=next;clubPage=1;renderClubTable()},
+        pagination:{pageSize:CLUB_PAGE_SIZE,currentPage:clubPage,itemLabel:'clubes',ariaLabel:'Paginação de clubes',onPageChange:next=>{clubPage=next;renderClubTable()}}
+      });
+      clubPage=pageInfo.current;
+      if(prev)prev.replaceWith(p);
+    };
+    renderClubTable();
+    const points=[...group(js,j=>j.data.slice(0,7))].sort(([a],[b])=>a.localeCompare(b)).map(([label,arr])=>({label:label.slice(5)+'/'+label.slice(0,4),value:stats(arr)[filter.metric]}));
+    chart(points,'Evolução mensal dos mandantes',filter.metric);
+    return;
+  }
+
+  if(audience==='campeonatos'){
+    if(!campMetricNames[filter.metric])filter.metric='media';
+    filters({club:false,metric:true,metricOptions:campMetricNames});
+    const js=filtered(),s=stats(js);
+    metrics([['Jogos',fmt(s.jogos)],['Média de público',js.length?fmt(s.media):'—'],['Público total',fmt(s.total)],['Taxa de ocupação média',js.length?pct(s.ocup):'—']]);
+    const campCols=[
+      {key:'nome',label:'Campeonato',type:'string',defaultDir:'asc'},
+      {key:'media',label:'Média de público',type:'number',defaultDir:'desc'},
+      {key:'total',label:'Público total',type:'number',defaultDir:'desc'},
+      {key:'ocup',label:'Taxa de ocupação média',type:'number',defaultDir:'desc'},
+      {key:'max',label:'Maior público',type:'number',defaultDir:'desc'},
+      {key:'min',label:'Menor público',type:'number',defaultDir:'desc'}
+    ];
+    const campRows=[...group(js,j=>j.campeonato_id)].map(([id,arr])=>{
+      const st=stats(arr),campName=name('campeonatos',id);
+      return {
+        id,
+        s:st,
+        values:{nome:campName,media:st.media,total:st.total,ocup:st.ocup,max:st.max,min:st.min},
+        cells:[
+          img(get('campeonatos',id))+esc(campName),
+          fmt(st.media),
+          fmt(st.total),
+          pct(st.ocup),
+          `<span title="${esc(describe(st.maxJ))}">${fmt(st.max)}</span>`,
+          `<span title="${esc(describe(st.minJ))}">${fmt(st.min)}</span>`
+        ]
+      };
+    });
+    const renderCampComparison=()=>{
+      const prevTable=content.querySelector('#camp-table'),prevChart=content.querySelector('#camp-chart');
+      const {panel:tp,sorted}=sortableTable({
+        id:'camp-table',
+        columns:campCols,
+        rows:campRows,
+        sort:campSort,
+        onSort:next=>{campSort=next;renderCampComparison()}
+      });
+      if(prevTable)prevTable.replaceWith(tp);
+      const metric=filter.metric;
+      const points=sorted.map(row=>({
+        label:row.values.nome,
+        value:row.s[metric],
+        detail:metric==='max'?describe(row.s.maxJ):metric==='min'?describe(row.s.minJ):''
+      }));
+      const cp=chart(points,'Comparação entre campeonatos',metric,{
+        metricLabel:campMetricNames[metric],
+        pointGap:112,
+        maxLabelLen:18,
+        showValues:true,
+        emptyText:'Cadastre partidas para comparar os campeonatos.'
+      });
+      cp.id='camp-chart';
+      if(prevChart)prevChart.replaceWith(cp);
+    };
+    renderCampComparison();
+    return;
+  }
+
+  roundCamp=resolveRoundCamp();
+  if(!roundCamp){
+    panel('<div class="empty">Cadastre um campeonato para visualizar a evolução rodada a rodada.</div>');
+    return;
+  }
+  const years=campYearsFor(roundCamp);
+  if(filter.year&&!years.includes(filter.year))filter.year='';
+  if(filter.club&&!matchClubOptions(roundCamp).some(x=>x.id===filter.club))filter.club='';
+  filters({
+    club:true,
+    metric:false,
+    campRequired:true,
+    campValue:roundCamp,
+    yearsList:years,
+    onCampChange:v=>{
+      roundCamp=v;
+      if(filter.year&&!campYearsFor(v).includes(filter.year))filter.year='';
+      if(filter.club&&!matchClubOptions(v).some(x=>x.id===filter.club))filter.club='';
+      render();
+    },
+    onClear:()=>{filter.year='';filter.club='';render()}
+  });
+  const js=data.jogos.filter(j=>j.campeonato_id===roundCamp&&(!filter.year||j.data.startsWith(filter.year))&&(!filter.club||j.casa_id===filter.club));
+  const campObj=get('campeonatos',roundCamp),clubObj=filter.club?get('clubes',filter.club):null;
+  const ctx=document.createElement('div');
+  ctx.className='context-bar';
+  ctx.innerHTML=`<span class="context-badge">${img(campObj)}${esc(campObj?.nome||'—')}</span><span>${clubObj?`Filtrando mandante: <strong>${esc(clubObj.nome)}</strong>`:'Todos os clubes do campeonato'}${filter.year?` · Ano: <strong>${esc(filter.year)}</strong>`:''}</span>`;
+  content.append(ctx);
+  const roundData=[...group(js,j=>j.rodada.trim())].map(([rodada,arr])=>({rodada,s:stats(arr)})).sort((a,b)=>a.rodada.localeCompare(b.rodada,'pt-BR',{numeric:true}));
+  const s=stats(js);
+  metrics([
+    ['Jogos',fmt(s.jogos),{sub:`${fmt(roundData.length)} ${roundData.length===1?'rodada':'rodadas'}`}],
+    ['Média de público',js.length?fmt(s.media):'—'],
+    ['Público total',fmt(s.total)],
+    ['Taxa de ocupação média',js.length?pct(s.ocup):'—'],
+    ['Maior público',js.length?fmt(s.max):'—',js.length?{sub:shortMatch(s.maxJ),title:describe(s.maxJ)}:null],
+    ['Menor público',js.length?fmt(s.min):'—',js.length?{sub:shortMatch(s.minJ),title:describe(s.minJ)}:null]
+  ]);
+  const roundCharts=[
+    ['media','Média de público por rodada'],
+    ['total','Público total por rodada'],
+    ['ocup','Taxa de ocupação média por rodada'],
+    ['max','Maior público por rodada'],
+    ['min','Menor público por rodada']
+  ];
+  for(const [metricKey,chartTitle] of roundCharts){
+    const pts=roundData.map(({rodada,s:st})=>({
+      label:rodada,
+      value:st[metricKey],
+      detail:metricKey==='max'?describe(st.maxJ):metricKey==='min'?describe(st.minJ):''
+    }));
+    chart(pts,chartTitle,metricKey,{
+      metricLabel:campMetricNames[metricKey],
+      emptyText:'Nenhuma partida encontrada para os filtros selecionados.'
+    });
+  }
+  const roundCols=[
+    {key:'rodada',label:'Rodada',type:'string',defaultDir:'asc'},
+    {key:'jogos',label:'Jogos',type:'number',defaultDir:'desc'},
+    {key:'media',label:'Média de público',type:'number',defaultDir:'desc'},
+    {key:'total',label:'Público total',type:'number',defaultDir:'desc'},
+    {key:'ocup',label:'Taxa de ocupação média',type:'number',defaultDir:'desc'},
+    {key:'max',label:'Maior público',type:'number',defaultDir:'desc'},
+    {key:'min',label:'Menor público',type:'number',defaultDir:'desc'}
+  ];
+  const roundRows=roundData.map(({rodada,s:st})=>({
+    values:{rodada,jogos:st.jogos,media:st.media,total:st.total,ocup:st.ocup,max:st.max,min:st.min},
+    cells:[
+      esc(rodada),
+      fmt(st.jogos),
+      fmt(st.media),
+      fmt(st.total),
+      pct(st.ocup),
+      `<span title="${esc(describe(st.maxJ))}">${fmt(st.max)}</span>`,
+      `<span title="${esc(describe(st.minJ))}">${fmt(st.min)}</span>`
+    ]
+  }));
+  const renderRoundTable=()=>{
+    const prev=content.querySelector('#round-table');
+    const {panel:p}=sortableTable({
+      id:'round-table',
+      columns:roundCols,
+      rows:roundRows,
+      sort:roundSort,
+      onSort:next=>{roundSort=next;renderRoundTable()}
+    });
+    if(prev)prev.replaceWith(p);
+  };
+  renderRoundTable();
+}
+function performance(js,mode){const m=new Map();function add(id,gf,ga){let s=m.get(id)||{id,j:0,p:0,v:0,e:0,d:0,gf:0,ga:0,cs:0,cg:0};s.j++;s.gf+=gf;s.ga+=ga;s.cs+=Number(ga===0);s.cg+=Number(gf===0);if(gf>ga){s.v++;s.p+=3}else if(gf===ga){s.e++;s.p++}else s.d++;m.set(id,s)}for(const j of js){if(mode!=='visitante')add(j.casa_id,j.gols_casa,j.gols_fora);if(mode!=='mandante')add(j.fora_id,j.gols_fora,j.gols_casa)}return [...m.values()].sort((a,b)=>b.p-a.p||b.v-a.v||(b.gf-b.ga)-(a.gf-a.ga)||b.gf-a.gf||name('clubes',a.id).localeCompare(name('clubes',b.id)))}
+function desempenho(){content.innerHTML='';tabs([['geral','Geral'],['mandante','Mandante'],['visitante','Visitante']],perf,v=>{perf=v;render()});filters();let rows=performance(filtered(),perf);table(['Clube','País','Pontos','Vitórias','Empates','Derrotas','Gols marcados','Gols sofridos','Saldo','Aproveitamento','MGM','MGS','Clean sheets','Clean goals'],rows.map(s=>[img(get('clubes',s.id))+esc(name('clubes',s.id)),esc(get('clubes',s.id)?.pais),fmt(s.p),fmt(s.v),fmt(s.e),fmt(s.d),fmt(s.gf),fmt(s.ga),fmt(s.gf-s.ga),pct(s.p/(3*s.j)*100),fmt(s.gf/s.j,2),fmt(s.ga/s.j,2),fmt(s.cs),fmt(s.cg)]))}
+function home(){content.innerHTML='';let s=stats(data.jogos);metrics([['Partidas',fmt(s.jogos)],['Clubes',fmt(data.clubes.length)],['Campeonatos',fmt(data.campeonatos.length)],['Estádios',fmt(data.estadios.length)],['Público total',fmt(s.total)],['Média ocupação',s.jogos?pct(s.ocup):'—']]);const p=panel('<h2>Seu espaço de análise</h2><p>Cadastre campeonatos, clubes e estádios antes de registrar partidas. Os indicadores são calculados apenas com seus registros reais.</p><div class="actions"><button data-go="cadastros">Cadastrar dados</button><button class="secondary" data-go="jogos">Registrar partida</button></div>');p.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>navigate(b.dataset.go));let points=[...group(data.jogos,j=>j.data.slice(0,7))].sort(([a],[b])=>a.localeCompare(b)).map(([label,arr])=>({label:label.slice(5)+'/'+label.slice(0,4),value:stats(arr).media}));chart(points,'Evolução mensal do público','media')}
