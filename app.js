@@ -915,7 +915,8 @@ function saveNewPlayerInstant(payload,{auto=false}={}){
 }
 const GAME_PAGE_SIZE=50, CLUB_PAGE_SIZE=20;
 let gamePage=1, clubPage=1, roundCamp='', clubStatsId='', playerClubFilter='', selectedPlayerIds=new Set(), lastSelectedPlayerId=null, clubSort={key:'media',dir:'desc'}, campSort={key:'media',dir:'desc'}, roundSort={key:'rodada',dir:'asc'}, clubPosSort={key:'pos',dir:'asc'}, playerSort={key:'nome_popular',dir:'asc'}, perfSort={key:'p',dir:'desc'};
-const names={home:['Visão geral','Acompanhe os indicadores da sua base de futebol.'],cadastros:['Cadastros','Gerencie campeonatos, clubes, estádios e jogadores.'],jogos:['Jogos','Consulte indicadores e registre partidas com escalações e gols.'],clubes:['Clubes','Estatísticas de vitórias por posição dos adversários na tabela.'],analise:['Análise de público','Compare clubes, campeonatos e rodadas.'],desempenho:['Desempenho','Classificação e indicadores de cada clube.']};
+let clubList={camp:'',season:'current'}, clubView={camp:'',season:'current'}, clubCardPage=1, scorerSort={key:'gols',dir:'desc'};
+const names={home:['Visão geral','Acompanhe os indicadores da sua base de futebol.'],cadastros:['Cadastros','Gerencie campeonatos, clubes, estádios e jogadores.'],jogos:['Jogos','Consulte indicadores e registre partidas com escalações e gols.'],clubes:['Clubes','Escolha um clube para ver os resultados, a tabela, o elenco e o público.'],analise:['Análise de público','Compare clubes, campeonatos e rodadas.'],desempenho:['Desempenho','Classificação e indicadores de cada clube.']};
 const get=(t,id)=>data[t].find(x=>x.id===id), name=(t,id)=>get(t,id)?.nome??'—', playerName=id=>get('jogadores',id)?.nome_popular??'—', date=v=>v?v.split('-').reverse().join('/'):'—', img=x=>x?.imagem&&/^(?:data:image\/(?:png|jpeg|webp);base64,|https?:\/\/)/i.test(x.imagem)?`<img src="${esc(x.imagem)}" alt="" referrerpolicy="no-referrer">`:'';
 function dateTime(v){if(!v)return '—';const d=new Date(v);if(Number.isNaN(d.getTime()))return '—';return d.toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).replace(', ',' ')}
 function notify(m,error=false){let el=$('#notice');el.textContent=m;el.hidden=!m;el.classList.toggle('error',error)}
@@ -1007,7 +1008,7 @@ function currentRoutePath(){
   if(page==='jogos')return edit?`/jogos/editar/${edit}`:jogosView==='form'?'/jogos/inserir':'/jogos';
   if(page==='analise')return `/analise/${audience}`;
   if(page==='desempenho')return `/desempenho/${perf}`;
-  if(page==='clubes')return '/clubes';
+  if(page==='clubes')return clubStatsId?`/clubes/${clubStatsId}`:'/clubes';
   return '/home';
 }
 function syncUrl(replace=false){
@@ -1034,6 +1035,8 @@ function applyRouteFromUrl(){
     else{jogosView='list'}
   }else if(p==='clubes'){
     page='clubes';
+    clubStatsId=rawSegs[1]&&get('clubes',rawSegs[1])?rawSegs[1]:'';
+    clubView={camp:'',season:'current'};
   }else if(p==='analise'){
     page='analise';
     audience=validTabs.analise.includes(sub)?sub:'clubes';
@@ -1051,7 +1054,7 @@ window.addEventListener('popstate',()=>{
   render();
   syncingPopstate=false;
 });
-function navigate(p){gamePage=1;clubPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};perfSort={key:'p',dir:'desc'};page=p;edit=null;image=null;filter={camp:'',year:'',club:'',metric:'media'};notify(schemaPending?'Execute o arquivo migration_jogadores_escalacoes.sql no SQL Editor do Supabase para habilitar jogadores, escalações e posições.':'',schemaPending);render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
+function navigate(p){gamePage=1;clubPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};perfSort={key:'p',dir:'desc'};clubStatsId='';clubList={camp:'',season:'current'};clubCardPage=1;page=p;edit=null;image=null;filter={camp:'',year:'',club:'',metric:'media'};notify(schemaPending?'Execute o arquivo migration_jogadores_escalacoes.sql no SQL Editor do Supabase para habilitar jogadores, escalações e posições.':'',schemaPending);render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
 function render({replaceUrl=false}={}){activePlayersView=null;syncUrl(replaceUrl);document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#heading').textContent=names[page][0];$('#subtitle').textContent=names[page][1];document.title=`${names[page][0]} · Público & Desempenho`;({home, cadastros, jogos, clubes, analise, desempenho}[page])()}
 function tabs(items,value,fn){const div=document.createElement('div');div.className='tabs';items.forEach(([id,label])=>{const b=document.createElement('button');b.textContent=label;b.classList.toggle('active',id===value);b.onclick=()=>fn(id);div.append(b)});content.append(div)}
 function panel(html){const el=document.createElement('div');el.className='panel';el.innerHTML=html;content.append(el);return el}
@@ -3713,40 +3716,100 @@ function recordBucket(arr){
   const d=arr.filter(x=>x.res==='d').length;
   return {jogos,v,e,d,winPct:jogos?v*100/jogos:null};
 }
-function clubes(){
-  content.innerHTML='';
-  const campItems=options('campeonatos');
-  const clubItems=matchClubOptions(filter.camp);
-  if(!clubItems.length){
-    panel('<div class="empty">Cadastre clubes para consultar as estatísticas por posição na tabela.</div>');
-    return;
-  }
-  if(!clubStatsId||!clubItems.some(c=>c.id===clubStatsId)){
-    const withPos=new Set(data.jogos.filter(j=>Number.isInteger(j.posicao_casa)&&Number.isInteger(j.posicao_fora)&&(!filter.camp||j.campeonato_id===filter.camp)).flatMap(j=>[j.casa_id,j.fora_id]));
-    const withGames=new Set(data.jogos.filter(j=>!filter.camp||j.campeonato_id===filter.camp).flatMap(j=>[j.casa_id,j.fora_id]));
-    clubStatsId=(clubItems.find(c=>withPos.has(c.id))||clubItems.find(c=>withGames.has(c.id))||clubItems[0]).id;
-  }
-  const years=[...new Set(data.jogos.filter(j=>(!filter.camp||j.campeonato_id===filter.camp)&&(j.casa_id===clubStatsId||j.fora_id===clubStatsId)).map(j=>j.data.slice(0,4)))].sort().reverse();
-  if(filter.year&&!years.includes(filter.year))filter.year='';
-
+const CLUB_CARD_PAGE_SIZE=50;
+// Ligas de países da lista seguem o ano civil; as demais vão de julho a junho (ex.: 2026/27).
+const CALENDAR_YEAR_COUNTRIES=['brasil','argentina','estados unidos','japao','uruguai','chile','colombia','paraguai','noruega','suecia','china'];
+function seasonOf(isoDate,pais){
+  const year=Number(isoDate.slice(0,4));
+  if(CALENDAR_YEAR_COUNTRIES.includes(normalizeText(pais)))return String(year);
+  const start=Number(isoDate.slice(5,7))>=7?year:year-1;
+  return `${start}/${String(start+1).slice(2)}`;
+}
+function gameSeason(j){return seasonOf(j.data,get('campeonatos',j.campeonato_id)?.pais)}
+function todayIso(){return new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10)}
+function clubFilterBar(state,{campItems,games,currentSeasons,onChange}){
+  const seasons=[...new Set([...games.map(gameSeason),...currentSeasons])].sort().reverse();
   const div=document.createElement('div');
   div.className='filters';
-  div.innerHTML=combo('Clube','club_stats',clubItems,clubStatsId,false)+combo('Campeonato','camp',campItems,filter.camp,true)+`<label>Ano<select id="year"><option value="">Todos</option>${years.map(y=>`<option ${filter.year===y?'selected':''}>${y}</option>`).join('')}</select></label>`+'<button class="secondary" type="button" id="clearfilters">Limpar filtros</button>';
+  div.innerHTML=combo('Campeonato','camp',campItems,state.camp,true)+`<label>Temporada<select id="season"><option value="current">Atual (${esc(currentSeasons.join(' · '))})</option><option value="" ${state.season===''?'selected':''}>Todas</option>${seasons.filter(y=>!currentSeasons.includes(y)).map(y=>`<option value="${y}" ${state.season===y?'selected':''}>${y}</option>`).join('')}</select></label>`;
   content.append(div);
+  bindCombo(div,'camp',campItems,v=>{state.camp=v;onChange()},true);
+  div.querySelector('#season').onchange=e=>{state.season=e.target.value;onChange()};
+}
+// season: 'current' = temporada de hoje (conforme o país do campeonato), '' = todas.
+function matchesClubFilter(j,state){
+  if(state.camp&&j.campeonato_id!==state.camp)return false;
+  if(!state.season)return true;
+  if(state.season!=='current')return gameSeason(j)===state.season;
+  return gameSeason(j)===seasonOf(todayIso(),get('campeonatos',j.campeonato_id)?.pais);
+}
+function sectionHeading(text){const h=document.createElement('h2');h.textContent=text;h.style.margin='26px 0 12px';content.append(h);return h}
+function clubes(){
+  content.innerHTML='';
+  if(clubStatsId&&get('clubes',clubStatsId))clubDetail();
+  else{clubStatsId='';clubCards()}
+}
+function clubCards(){
+  const camps=clubList.camp?[get('campeonatos',clubList.camp)]:data.campeonatos;
+  const currentSeasons=[...new Set(camps.filter(Boolean).map(c=>seasonOf(todayIso(),c.pais)))];
+  clubFilterBar(clubList,{campItems:options('campeonatos'),games:data.jogos,currentSeasons:currentSeasons.length?currentSeasons:[seasonOf(todayIso())],onChange:()=>{clubCardPage=1;render()}});
+  let items=data.clubes.slice();
+  if(clubList.camp||clubList.season){
+    const ids=new Set(data.jogos.filter(j=>matchesClubFilter(j,clubList)).flatMap(j=>[j.casa_id,j.fora_id]));
+    items=items.filter(c=>ids.has(c.id));
+  }
+  items.sort((a,b)=>a.nome.localeCompare(b.nome,'pt-BR'));
+  const {pages,current,start,end}=pageWindow(items.length,clubCardPage,CLUB_CARD_PAGE_SIZE);
+  clubCardPage=current;
+  if(!items.length){panel('<div class="empty">Nenhum clube com jogos neste filtro.</div>');return}
+  const grid=document.createElement('div');
+  grid.className='club-grid';
+  grid.innerHTML=items.slice(start,end).map(c=>`<button type="button" class="club-card" data-club="${esc(c.id)}">${img(c)||'<span class="club-card-blank" aria-hidden="true">⚽</span>'}<span>${esc(c.nome)}</span></button>`).join('');
+  content.append(grid);
+  grid.querySelectorAll('[data-club]').forEach(b=>b.onclick=()=>{clubStatsId=b.dataset.club;clubView={camp:'',season:'current'};render();window.scrollTo({top:0})});
+  const nav=document.createElement('div');nav.className='pagination';nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Paginação de clubes');
+  nav.innerHTML=`<span class="pagination-summary" role="status">Mostrando ${fmt(start+1)}–${fmt(end)} de ${fmt(items.length)} clubes</span><div class="pagination-controls"><button type="button" class="secondary" data-step="-1" ${current===1?'disabled':''}>Anterior</button><span class="page-indicator">Página ${fmt(current)} de ${fmt(pages)}</span><button type="button" class="secondary" data-step="1" ${current===pages?'disabled':''}>Próxima</button></div>`;
+  nav.querySelectorAll('button').forEach(b=>b.onclick=()=>{clubCardPage=current+Number(b.dataset.step);render();window.scrollTo({top:0})});
+  content.append(nav);
+}
+function clubTotals(clubId,games){
+  const t={jogos:games.length,v:0,e:0,d:0,gf:0,ga:0,cs:0,cg:0,publico:0,mandos:0};
+  for(const j of games){
+    const home=j.casa_id===clubId,gf=Number(home?j.gols_casa:j.gols_fora),ga=Number(home?j.gols_fora:j.gols_casa);
+    t.gf+=gf;t.ga+=ga;t.cs+=Number(ga===0);t.cg+=Number(gf===0);
+    if(gf>ga)t.v++;else if(gf===ga)t.e++;else t.d++;
+    if(home){t.mandos++;t.publico+=Number(j.publico)}
+  }
+  t.aprov=t.jogos?(3*t.v+t.e)*100/(3*t.jogos):null;
+  t.winPct=t.jogos?t.v*100/t.jogos:null;
+  t.media=t.mandos?t.publico/t.mandos:null;
+  return t;
+}
+function clubDetail(){
+  const clubId=clubStatsId,clubObj=get('clubes',clubId);
+  const everyGame=data.jogos.filter(j=>j.casa_id===clubId||j.fora_id===clubId);
+  const toolbar=document.createElement('div');
+  toolbar.className='page-toolbar';
+  toolbar.innerHTML=`<h2 class="club-title">${img(clubObj)}${esc(clubObj.nome)}</h2><button type="button" class="secondary">← Voltar para clubes</button>`;
+  toolbar.querySelector('button').onclick=()=>{clubStatsId='';render()};
+  content.append(toolbar);
+  const playedCamps=new Set(everyGame.map(j=>j.campeonato_id));
+  clubFilterBar(clubView,{campItems:options('campeonatos',c=>playedCamps.has(c.id)),games:everyGame,currentSeasons:[seasonOf(todayIso(),clubObj.pais)],onChange:()=>render()});
+  const games=everyGame.filter(j=>matchesClubFilter(j,clubView));
 
-  const clubCombo=bindCombo(div,'club_stats',clubItems,v=>{clubStatsId=v;render()},false,{
-    restoreOnEmpty:()=>{const cur=clubItems.find(c=>c.id===clubStatsId);if(cur)clubCombo.choose(cur,false)}
-  });
-  bindCombo(div,'camp',campItems,v=>{filter.camp=v;filter.year='';render()},true);
-  div.querySelector('#year').onchange=e=>{filter.year=e.target.value;render()};
-  div.querySelector('#clearfilters').onclick=()=>{filter.camp='';filter.year='';render()};
+  const total=clubTotals(clubId,games),orDash=(v,f)=>v===null?'—':f(v);
+  metrics([['Jogos',fmt(total.jogos)],['Vitórias',fmt(total.v)],['Empates',fmt(total.e)],['Derrotas',fmt(total.d)],['Gols marcados',fmt(total.gf)],['Gols sofridos',fmt(total.ga)],['Aproveitamento',orDash(total.aprov,pct)],['% de vitórias',orDash(total.winPct,pct)]]);
+  content.lastElementChild.classList.add('metrics-4');
 
-  const clubObj=get('clubes',clubStatsId);
-  const allClubGames=data.jogos.filter(j=>(j.casa_id===clubStatsId||j.fora_id===clubStatsId)&&(!filter.camp||j.campeonato_id===filter.camp)&&(!filter.year||j.data.startsWith(filter.year)));
-  const entries=allClubGames
+  const cells=(label,t)=>[label,fmt(t.jogos),fmt(t.v),fmt(t.e),fmt(t.d),fmt(t.gf),fmt(t.ga),fmt(t.gf-t.ga),orDash(t.aprov,pct),orDash(t.media,fmt),fmt(t.publico),fmt(t.cs),fmt(t.cg)];
+  const campRows=[...group(games,j=>j.campeonato_id)].sort(([a],[b])=>name('campeonatos',a).localeCompare(name('campeonatos',b),'pt-BR')).map(([id,arr])=>cells(esc(name('campeonatos',id)),clubTotals(clubId,arr)));
+  sectionHeading('Total por campeonato');
+  table(['Campeonato','Jogos','Vitórias','Empates','Derrotas','Gols marcados','Gols sofridos','Saldo','Aproveitamento','Média de público','Público total','Clean sheets','Clean goals'],games.length?[...campRows,cells('<strong>Total geral</strong>',total).map((c,i)=>i?`<strong>${c}</strong>`:c)]:[]);
+
+  const entries=games
     .filter(j=>Number.isInteger(j.posicao_casa)&&j.posicao_casa>=1&&Number.isInteger(j.posicao_fora)&&j.posicao_fora>=1)
     .map(j=>{
-      const isHome=j.casa_id===clubStatsId;
+      const isHome=j.casa_id===clubId;
       const clubPos=isHome?j.posicao_casa:j.posicao_fora;
       const oppPos=isHome?j.posicao_fora:j.posicao_casa;
       const gf=isHome?Number(j.gols_casa):Number(j.gols_fora);
@@ -3756,11 +3819,8 @@ function clubes(){
       return {game:j,clubPos,oppPos,res,campSize,bottom5Start:Math.max(1,campSize-4)};
     });
 
-  const ctx=document.createElement('div');
-  ctx.className='context-bar';
-  ctx.innerHTML=`<span class="context-badge">${img(clubObj)}${esc(clubObj?.nome||'—')}</span><span>Base: <strong>${fmt(entries.length)}</strong> ${entries.length===1?'jogo':'jogos'} com posição informada${allClubGames.length!==entries.length?` (de ${fmt(allClubGames.length)} no filtro; rodada 1 não possui posição)`:''}</span>`;
-  content.append(ctx);
-
+  const baseHeading=sectionHeading('Desempenho por faixa da tabela');
+  baseHeading.insertAdjacentHTML('afterend',`<p>${fmt(entries.length)} de ${fmt(games.length)} jogos do filtro têm posição informada.</p>`);
   const above=recordBucket(entries.filter(x=>x.oppPos<x.clubPos));
   const below=recordBucket(entries.filter(x=>x.oppPos>x.clubPos));
   const top5=recordBucket(entries.filter(x=>x.oppPos<=5));
@@ -3785,6 +3845,8 @@ function clubes(){
   const summaryPanel=panel(`<h2>Resumo por faixa na tabela</h2><div class="scroll"><table><thead><tr><th>Cenário</th><th>Jogos</th><th>Vitórias</th><th>Empates</th><th>Derrotas</th><th>% Vitórias</th></tr></thead><tbody>${summaryRows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
   summaryPanel.id='club-range-summary';
 
+  roundPositionCharts(clubId,games);
+
   const byPos=[...group(entries,x=>x.oppPos)].map(([pos,arr])=>{
     const b=recordBucket(arr);
     return {
@@ -3800,10 +3862,7 @@ function clubes(){
     {key:'d',label:'Derrotas',type:'number',defaultDir:'desc'},
     {key:'winPct',label:'% Vitórias',type:'number',defaultDir:'desc'}
   ];
-  const heading=document.createElement('h2');
-  heading.textContent='Desempenho contra cada posição da tabela';
-  heading.style.margin='22px 0 12px';
-  content.append(heading);
+  sectionHeading('Desempenho contra cada posição da tabela');
   const renderPosTable=()=>{
     const prev=content.querySelector('#club-pos-table');
     const {panel:tp}=sortableTable({
@@ -3817,7 +3876,7 @@ function clubes(){
   };
   renderPosTable();
 
-  const ageStats=computeClubAgeStats(clubStatsId,allClubGames);
+  const ageStats=computeClubAgeStats(clubId,games);
   const ageHeading=document.createElement('h2');
   ageHeading.textContent='Idade do elenco nas partidas';
   ageHeading.style.margin='26px 0 12px';
@@ -3840,8 +3899,68 @@ function clubes(){
   ].map(([label,b])=>[esc(label),fmt(b.jogos),fmt(b.v),fmt(b.e),fmt(b.d),b.winPct===null?'—':pct(b.winPct)]);
   const agePanel=panel(`<h2>Vitórias por comparação de idade contra o adversário</h2><div class="scroll"><table><thead><tr><th>Cenário</th><th>Jogos</th><th>Vitórias</th><th>Empates</th><th>Derrotas</th><th>% Vitórias</th></tr></thead><tbody>${ageCompRows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
   agePanel.id='club-age-summary';
-}
 
+  clubScorersTable(clubId,games);
+
+  sectionHeading('Público como mandante');
+  metrics([['Média de público',orDash(total.media,fmt),{sub:`${fmt(total.mandos)} ${total.mandos===1?'jogo':'jogos'} em casa`}],['Público total',fmt(total.publico)]]);
+}
+// Posição informada na rodada N = posição no início de N; a da rodada N+1 = posição no fim de N.
+function roundPositions(clubId,games){
+  const known=new Map();let last=0;
+  for(const j of games){
+    const round=Number(String(j.rodada).match(/\d+/)?.[0]);
+    if(!round)continue;
+    last=Math.max(last,round);
+    const pos=j.casa_id===clubId?j.posicao_casa:j.posicao_fora;
+    if(Number.isInteger(pos)&&pos>=1)known.set(round,pos);
+  }
+  if(!known.size)return [];
+  return Array.from({length:last},(_,i)=>({round:i+1,start:known.get(i+1)??null,end:known.get(i+2)??null}));
+}
+function roundPositionCharts(clubId,games){
+  sectionHeading('Posição na tabela por rodada');
+  const groups=[...group(games,j=>j.campeonato_id+'|'+gameSeason(j))].map(([key,arr])=>{const [camp,season]=key.split('|');return {camp,season,points:roundPositions(clubId,arr),size:championshipTeamCount(camp,arr[0].data.slice(0,4))}}).filter(g=>g.points.length);
+  if(!groups.length){panel('<div class="empty">Nenhum jogo deste filtro tem a posição na tabela informada.</div>');return}
+  for(const g of groups){
+    const W=Math.max(680,g.points.length*48+80),H=300,left=48,top=20,bottom=44;
+    const x=i=>left+(g.points.length===1?(W-left-24)/2:i*(W-left-24)/(g.points.length-1));
+    const y=pos=>top+(pos-1)*(H-top-bottom)/Math.max(1,g.size-1);
+    let svg=`<svg class="chart" viewBox="0 0 ${W} ${H}" style="min-width:${Math.min(W,1400)}px" role="img" aria-label="Posição por rodada">`;
+    for(const pos of [...new Set([1,Math.round(g.size/4),Math.round(g.size/2),Math.round(g.size*3/4),g.size])].filter(p=>p>=1))svg+=`<line x1="${left}" y1="${y(pos)}" x2="${W-24}" y2="${y(pos)}"/><text x="${left-8}" y="${y(pos)+4}" text-anchor="end">${pos}º</text>`;
+    for(const [key,label,cls] of [['start','Início da rodada','pos-start'],['end','Fim da rodada','pos-end']]){
+      let segment=[];
+      const flush=()=>{if(segment.length>1)svg+=`<polyline class="${cls}" points="${segment.join(' ')}"/>`;segment=[]};
+      g.points.forEach((p,i)=>{
+        if(p[key]===null){flush();return}
+        segment.push(`${x(i)},${y(p[key])}`);
+        svg+=`<circle class="${cls}" cx="${x(i)}" cy="${y(p[key])}" r="${key==='start'?6:4}"><title>Rodada ${p.round} · ${label}: ${p[key]}º</title></circle>`;
+      });
+      flush();
+    }
+    g.points.forEach((p,i)=>svg+=`<text x="${x(i)}" y="${H-14}" text-anchor="middle">R${p.round}</text>`);
+    const rows=g.points.map(p=>`<td>${p.start===null?'—':p.start+'º'}</td>`).join(''),ends=g.points.map(p=>`<td>${p.end===null?'—':p.end+'º'}</td>`).join('');
+    panel(`<h2>${esc(name('campeonatos',g.camp))} · ${esc(g.season)}</h2><div class="pos-legend"><span class="pos-start">Início da rodada</span><span class="pos-end">Fim da rodada</span></div><div class="scroll chart-wrap">${svg}</svg></div><div class="scroll"><table><thead><tr><th>Rodada</th>${g.points.map(p=>`<th>${p.round}</th>`).join('')}</tr></thead><tbody><tr><td>Início</td>${rows}</tr><tr><td>Fim</td>${ends}</tr></tbody></table></div>`);
+  }
+}
+function clubScorersTable(clubId,games){
+  const gameIds=new Set(games.map(j=>j.id)),goals=new Map();
+  for(const g of data.jogo_gols)if(g.clube_id===clubId&&gameIds.has(g.jogo_id))goals.set(g.jogador_id,(goals.get(g.jogador_id)||0)+Number(g.gols));
+  // Elenco atual + quem atuou ou marcou pelo clube no filtro.
+  const ids=new Set([...data.jogadores.filter(p=>p.clube_id===clubId).map(p=>p.id),...data.jogo_jogadores.filter(r=>r.clube_id===clubId&&gameIds.has(r.jogo_id)).map(r=>r.jogador_id),...goals.keys()]);
+  const rows=[...ids].map(id=>get('jogadores',id)).filter(p=>p&&p.posicao!=='Técnico').map(p=>{
+    const gols=goals.get(p.id)||0;
+    return {values:{camisa:p.numero_camisa,nome:p.nome_popular,posicao:p.posicao,gols},cells:[p.numero_camisa??'—',esc(p.nome_popular),esc(p.posicao||'—'),fmt(gols)]};
+  });
+  const columns=[['camisa','Camisa','number'],['nome','Jogador','string'],['posicao','Posição','string'],['gols','Gols','number']].map(([key,label,type])=>({key,label,type,defaultDir:key==='gols'?'desc':'asc'}));
+  sectionHeading('Jogadores e gols');
+  const renderScorers=()=>{
+    const prev=content.querySelector('#club-scorers');
+    const {panel:tp}=sortableTable({id:'club-scorers',columns,rows,sort:scorerSort,onSort:next=>{scorerSort=next;renderScorers()}});
+    if(prev)prev.replaceWith(tp);
+  };
+  renderScorers();
+}
 const metricNames={jogos:'Jogos',media:'Média público',total:'Público total',max:'Maior público',min:'Menor público',ocup:'Média tx. ocupação'};
 const campMetricNames={media:'Média de público',total:'Público total',ocup:'Taxa de ocupação média',max:'Maior público',min:'Menor público'};
 function stats(js){if(!js.length)return {jogos:0,media:0,total:0,max:0,min:0,ocup:0};const total=js.reduce((s,j)=>s+j.publico,0),max=js.reduce((a,b)=>a.publico>=b.publico?a:b),min=js.reduce((a,b)=>a.publico<=b.publico?a:b);return {jogos:js.length,media:total/js.length,total,max:max.publico,min:min.publico,ocup:js.reduce((s,j)=>s+Number(j.ocupacao),0)/js.length,maxJ:max,minJ:min}}
