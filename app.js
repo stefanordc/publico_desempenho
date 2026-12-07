@@ -914,7 +914,7 @@ function saveNewPlayerInstant(payload,{auto=false}={}){
   notify('Jogador salvo!');
 }
 const GAME_PAGE_SIZE=50, CLUB_PAGE_SIZE=20;
-let gamePage=1, clubPage=1, roundCamp='', clubStatsId='', playerClubFilter='', selectedPlayerIds=new Set(), lastSelectedPlayerId=null, clubSort={key:'media',dir:'desc'}, campSort={key:'media',dir:'desc'}, roundSort={key:'rodada',dir:'asc'}, clubPosSort={key:'pos',dir:'asc'}, playerSort={key:'nome_popular',dir:'asc'};
+let gamePage=1, clubPage=1, roundCamp='', clubStatsId='', playerClubFilter='', selectedPlayerIds=new Set(), lastSelectedPlayerId=null, clubSort={key:'media',dir:'desc'}, campSort={key:'media',dir:'desc'}, roundSort={key:'rodada',dir:'asc'}, clubPosSort={key:'pos',dir:'asc'}, playerSort={key:'nome_popular',dir:'asc'}, perfSort={key:'p',dir:'desc'};
 const names={home:['Visão geral','Acompanhe os indicadores da sua base de futebol.'],cadastros:['Cadastros','Gerencie campeonatos, clubes, estádios e jogadores.'],jogos:['Jogos','Consulte indicadores e registre partidas com escalações e gols.'],clubes:['Clubes','Estatísticas de vitórias por posição dos adversários na tabela.'],analise:['Análise de público','Compare clubes, campeonatos e rodadas.'],desempenho:['Desempenho','Classificação e indicadores de cada clube.']};
 const get=(t,id)=>data[t].find(x=>x.id===id), name=(t,id)=>get(t,id)?.nome??'—', playerName=id=>get('jogadores',id)?.nome_popular??'—', date=v=>v?v.split('-').reverse().join('/'):'—', img=x=>x?.imagem&&/^(?:data:image\/(?:png|jpeg|webp);base64,|https?:\/\/)/i.test(x.imagem)?`<img src="${esc(x.imagem)}" alt="" referrerpolicy="no-referrer">`:'';
 function dateTime(v){if(!v)return '—';const d=new Date(v);if(Number.isNaN(d.getTime()))return '—';return d.toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).replace(', ',' ')}
@@ -1051,7 +1051,7 @@ window.addEventListener('popstate',()=>{
   render();
   syncingPopstate=false;
 });
-function navigate(p){gamePage=1;clubPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};page=p;edit=null;image=null;filter={camp:'',year:'',club:'',metric:'media'};notify(schemaPending?'Execute o arquivo migration_jogadores_escalacoes.sql no SQL Editor do Supabase para habilitar jogadores, escalações e posições.':'',schemaPending);render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
+function navigate(p){gamePage=1;clubPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};perfSort={key:'p',dir:'desc'};page=p;edit=null;image=null;filter={camp:'',year:'',club:'',metric:'media'};notify(schemaPending?'Execute o arquivo migration_jogadores_escalacoes.sql no SQL Editor do Supabase para habilitar jogadores, escalações e posições.':'',schemaPending);render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
 function render({replaceUrl=false}={}){activePlayersView=null;syncUrl(replaceUrl);document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#heading').textContent=names[page][0];$('#subtitle').textContent=names[page][1];document.title=`${names[page][0]} · Público & Desempenho`;({home, cadastros, jogos, clubes, analise, desempenho}[page])()}
 function tabs(items,value,fn){const div=document.createElement('div');div.className='tabs';items.forEach(([id,label])=>{const b=document.createElement('button');b.textContent=label;b.classList.toggle('active',id===value);b.onclick=()=>fn(id);div.append(b)});content.append(div)}
 function panel(html){const el=document.createElement('div');el.className='panel';el.innerHTML=html;content.append(el);return el}
@@ -3858,6 +3858,8 @@ function sortTableRows(rows,columns,sort){
     if(aEmpty!==bEmpty)return aEmpty?1:-1;
     const diff=col.type==='string'?String(av??'').localeCompare(String(bv??''),'pt-BR',{numeric:true}):Number(av??0)-Number(bv??0);
     if(diff!==0)return diff*dir;
+    // Desempate pela classificação original (pontos, vitórias, saldo, gols), quando a linha informa rank.
+    if(a.rank!==b.rank)return (a.rank-b.rank)*(col.key==='p'?-dir:1);
     return String(a.values[fallbackKey]??'').localeCompare(String(b.values[fallbackKey]??''),'pt-BR',{numeric:true});
   });
 }
@@ -4140,5 +4142,21 @@ function analise(){
   renderRoundTable();
 }
 function performance(js,mode){const m=new Map();function add(id,gf,ga){let s=m.get(id)||{id,j:0,p:0,v:0,e:0,d:0,gf:0,ga:0,cs:0,cg:0};s.j++;s.gf+=gf;s.ga+=ga;s.cs+=Number(ga===0);s.cg+=Number(gf===0);if(gf>ga){s.v++;s.p+=3}else if(gf===ga){s.e++;s.p++}else s.d++;m.set(id,s)}for(const j of js){if(mode!=='visitante')add(j.casa_id,j.gols_casa,j.gols_fora);if(mode!=='mandante')add(j.fora_id,j.gols_fora,j.gols_casa)}return [...m.values()].sort((a,b)=>b.p-a.p||b.v-a.v||(b.gf-b.ga)-(a.gf-a.ga)||b.gf-a.gf||name('clubes',a.id).localeCompare(name('clubes',b.id)))}
-function desempenho(){content.innerHTML='';tabs([['geral','Geral'],['mandante','Mandante'],['visitante','Visitante']],perf,v=>{perf=v;render()});filters();let rows=performance(filtered(),perf);table(['Clube','País','Pontos','Vitórias','Empates','Derrotas','Gols marcados','Gols sofridos','Saldo','Aproveitamento','MGM','MGS','Clean sheets','Clean goals'],rows.map(s=>[img(get('clubes',s.id))+esc(name('clubes',s.id)),esc(get('clubes',s.id)?.pais),fmt(s.p),fmt(s.v),fmt(s.e),fmt(s.d),fmt(s.gf),fmt(s.ga),fmt(s.gf-s.ga),pct(s.p/(3*s.j)*100),fmt(s.gf/s.j,2),fmt(s.ga/s.j,2),fmt(s.cs),fmt(s.cg)]))}
+const perfCols=[['clube','Clube','string'],['pais','País','string'],['p','Pontos'],['v','Vitórias'],['e','Empates'],['d','Derrotas'],['gf','Gols marcados'],['ga','Gols sofridos'],['sg','Saldo'],['aprov','Aproveitamento'],['mgm','MGM'],['mgs','MGS'],['cs','Clean sheets'],['cg','Clean goals']].map(([key,label,type='number'])=>({key,label,type,defaultDir:type==='string'?'asc':'desc'}));
+function desempenho(){
+  content.innerHTML='';
+  tabs([['geral','Geral'],['mandante','Mandante'],['visitante','Visitante']],perf,v=>{perf=v;render()});
+  filters();
+  const rows=performance(filtered(),perf).map((s,rank)=>{
+    const club=get('clubes',s.id),clube=name('clubes',s.id),pais=club?.pais,sg=s.gf-s.ga,aprov=s.p/(3*s.j)*100,mgm=s.gf/s.j,mgs=s.ga/s.j;
+    return {rank,values:{clube,pais,p:s.p,v:s.v,e:s.e,d:s.d,gf:s.gf,ga:s.ga,sg,aprov,mgm,mgs,cs:s.cs,cg:s.cg},cells:[img(club)+esc(clube),esc(pais),fmt(s.p),fmt(s.v),fmt(s.e),fmt(s.d),fmt(s.gf),fmt(s.ga),fmt(sg),pct(aprov),fmt(mgm,2),fmt(mgs,2),fmt(s.cs),fmt(s.cg)]};
+  });
+  const renderPerfTable=()=>{
+    const prev=content.querySelector('#perf-table');
+    const scrollLeft=prev?.querySelector('.scroll').scrollLeft||0;
+    const {panel:tp}=sortableTable({id:'perf-table',columns:perfCols,rows,sort:perfSort,onSort:next=>{perfSort=next;renderPerfTable()}});
+    if(prev){prev.replaceWith(tp);tp.querySelector('.scroll').scrollLeft=scrollLeft}
+  };
+  renderPerfTable();
+}
 function home(){content.innerHTML='';let s=stats(data.jogos);metrics([['Partidas',fmt(s.jogos)],['Clubes',fmt(data.clubes.length)],['Campeonatos',fmt(data.campeonatos.length)],['Estádios',fmt(data.estadios.length)],['Público total',fmt(s.total)],['Média ocupação',s.jogos?pct(s.ocup):'—']]);const p=panel('<h2>Seu espaço de análise</h2><p>Cadastre campeonatos, clubes e estádios antes de registrar partidas. Os indicadores são calculados apenas com seus registros reais.</p><div class="actions"><button data-go="cadastros">Cadastrar dados</button><button class="secondary" data-go="jogos">Registrar partida</button></div>');p.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>navigate(b.dataset.go));let points=[...group(data.jogos,j=>j.data.slice(0,7))].sort(([a],[b])=>a.localeCompare(b)).map(([label,arr])=>({label:label.slice(5)+'/'+label.slice(0,4),value:stats(arr).media}));chart(points,'Evolução mensal do público','media')}
