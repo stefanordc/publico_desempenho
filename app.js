@@ -1855,7 +1855,8 @@ async function save(t,payload,extra=null){
   const prevBtnText=submitBtn?.textContent;
   if(submitBtn){submitBtn.disabled=true;submitBtn.textContent='Salvando…'}
   const wasEdit=Boolean(edit);
-  let insertedStadiumId=null;
+  let insertedStadiumId=null,capacityChangedId=null;
+  const prevCapacity=t==='estadios'&&edit?get('estadios',edit)?.capacidade:null;
   try{
     const query=edit?db.from(t).update(payload).eq('id',edit).select('*').single():db.from(t).insert(payload).select('*').single();
     const {data:row,error}=await query;
@@ -1864,6 +1865,7 @@ async function save(t,payload,extra=null){
       if(!wasEdit)insertedStadiumId=row.id;
       await syncStadiumClubsInDb(row.id,extra.clubIds,wasEdit);
     }
+    if(prevCapacity!=null&&row?.capacidade!==prevCapacity)capacityChangedId=row.id;
     edit=null;image=null;
     if(row?.id){
       data[t]=wasEdit?data[t].map(r=>r.id===row.id?row:r):[...data[t].filter(r=>r.id!==row.id),row];
@@ -1879,6 +1881,47 @@ async function save(t,payload,extra=null){
     if(submitBtn?.isConnected){submitBtn.disabled=false;submitBtn.textContent=prevBtnText}
     notify(isMissingTableError(e)?'Execute migration_jogadores_escalacoes.sql no SQL Editor do Supabase antes de salvar.':e.code==='23505'&&t==='jogadores'?'Esse jogador já está cadastrado neste clube.':e.message,true);
   }finally{busy=false}
+  if(capacityChangedId&&outdatedGames(get('estadios',capacityChangedId)).length)await syncStadiumCapacity(capacityChangedId);
+}
+function outdatedGames(stadium){return stadium?data.jogos.filter(j=>!j._pending&&j.estadio_id===stadium.id&&j.capacidade!==stadium.capacidade):[]}
+async function syncStadiumCapacity(stadiumId){
+  const stadium=get('estadios',stadiumId),games=outdatedGames(stadium);
+  if(!games.length||busy)return;
+  const manual=games.filter(j=>j.ocupacao_manual!=null).length;
+  if(!confirm(`Atualizar ${games.length} jogo(s) do estádio ${stadium.nome} para a capacidade de ${fmt(stadium.capacidade)}?\nA taxa de ocupação será recalculada.${manual?`\n${manual} jogo(s) com taxa manual mantêm o valor manual.`:''}`))return;
+  busy=true;
+  try{
+    const {data:rows,error}=await db.from('jogos').update({capacidade:stadium.capacidade}).eq('estadio_id',stadiumId).neq('capacidade',stadium.capacidade).select('*');
+    if(error)throw error;
+    const byId=new Map(rows.map(r=>[r.id,r]));
+    data.jogos=data.jogos.map(j=>byId.get(j.id)||j);
+    render();
+    notify(`${rows.length} jogo(s) atualizado(s).`);
+  }catch(e){notify('Não foi possível atualizar os jogos. '+e.message,true)}
+  finally{busy=false}
+}
+function openOccupancyDialog(gameId){
+  const game=get('jogos',gameId);
+  if(!game)return;
+  const automatic=game.publico*100/game.capacidade;
+  const dialog=document.createElement('dialog');
+  dialog.innerHTML=`<h2>Editar taxa de ocupação</h2><p>${esc(describe(game))}</p><p>Taxa calculada: ${pct(automatic)} (${fmt(game.publico)} / ${fmt(game.capacidade)})</p><form><label>Taxa manual (%)<input name="taxa" type="number" min="0" max="99999.99" step="0.01" required value="${esc(game.ocupacao_manual??game.ocupacao)}"></label><div class="actions"><button type="submit">Salvar</button>${game.ocupacao_manual!=null?'<button type="button" class="secondary" data-auto>Voltar ao automático</button>':''}<button type="button" class="secondary" data-close>Cancelar</button></div></form>`;
+  document.body.append(dialog);
+  dialog.addEventListener('close',()=>dialog.remove());
+  const apply=async value=>{
+    try{
+      const {data:row,error}=await db.from('jogos').update({ocupacao_manual:value}).eq('id',gameId).select('*').single();
+      if(error)throw error;
+      data.jogos=data.jogos.map(j=>j.id===row.id?row:j);
+      dialog.close();
+      render();
+      notify(value===null?'Taxa voltou ao cálculo automático.':'Taxa de ocupação atualizada.');
+    }catch(e){dialog.close();notify('Não foi possível salvar a taxa. '+e.message,true)}
+  };
+  dialog.querySelector('form').onsubmit=e=>{e.preventDefault();apply(Number(e.target.elements.namedItem('taxa').value))};
+  dialog.querySelector('[data-auto]')?.addEventListener('click',()=>apply(null));
+  dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+  dialog.showModal();
 }
 async function remove(t,id){if(!confirm('Excluir este registro?'))return;try{const {error}=await db.from(t).delete().eq('id',id);if(error)throw error;await load();edit=null;image=null;render();notify('Registro excluído.')}catch(e){notify('Não foi possível excluir. Verifique se há registros relacionados. '+e.message,true)}}
 function bindActions(p,t){p.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{edit=b.dataset.edit;image=get(t,edit)?.imagem??null;if(t==='jogos')jogosView='form';render();window.scrollTo({top:0,behavior:'smooth'})});p.querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>remove(t,b.dataset.delete))}
@@ -2318,8 +2361,10 @@ function cadastros(){
     }
     save(reg,{...f,imagem:image});
   };
-  const rows=data[reg].slice().sort((a,b)=>a.nome.localeCompare(b.nome,'pt-BR')).map(x=>[img(x)+esc(x.nome),esc(x.pais),...(stadium?[esc(stadiumClubsLabel(x)),fmt(x.capacidade)]:[]),actions(x)]);
-  bindActions(table(['Nome','País',...(stadium?['Clubes mandantes','Capacidade']:[]),'Ações'],rows),reg);
+  const rows=data[reg].slice().sort((a,b)=>a.nome.localeCompare(b.nome,'pt-BR')).map(x=>[img(x)+esc(x.nome),esc(x.pais),...(stadium?[esc(stadiumClubsLabel(x)),fmt(x.capacidade)]:[]),(stadium&&outdatedGames(x).length?`<button type="button" data-sync-capacity="${esc(x.id)}">Atualizar jogos (${fmt(outdatedGames(x).length)})</button> `:'')+actions(x)]);
+  const list=table(['Nome','País',...(stadium?['Clubes mandantes','Capacidade']:[]),'Ações'],rows);
+  bindActions(list,reg);
+  list.querySelectorAll('[data-sync-capacity]').forEach(b=>b.onclick=()=>syncStadiumCapacity(b.dataset.syncCapacity));
 }
 function filtered(){return data.jogos.filter(j=>(!filter.camp||j.campeonato_id===filter.camp)&&(!filter.year||j.data.startsWith(filter.year))&&(!filter.club||j.casa_id===filter.club||j.fora_id===filter.club))}
 function filters({club=false,metric=false,metricOptions=metricNames,campRequired=false,campValue=filter.camp,yearsList=null,onCampChange=null,onClear=null}={}){
@@ -2403,7 +2448,7 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows}
   const prevLineup=wasEdit?data.jogo_jogadores.filter(r=>r.jogo_id===editId):[];
   const prevGoals=wasEdit?data.jogo_gols.filter(r=>r.jogo_id===editId):[];
 
-  const optimisticGame={...(prevGame||{}),...gamePayload,id:tempId,ocupacao,vencedor_id,_pending:true};
+  const optimisticGame={...(prevGame||{}),...gamePayload,id:tempId,ocupacao:prevGame?.ocupacao_manual??ocupacao,vencedor_id,_pending:true};
   const optimisticLineup=lineupRows.map((r,i)=>({...r,id:`${tempId}-lj-${++optimisticSeq}-${i}`,jogo_id:tempId,_pending:true}));
   const optimisticGoals=goalRows.map((r,i)=>({...r,id:`${tempId}-lg-${++optimisticSeq}-${i}`,jogo_id:tempId,_pending:true}));
 
@@ -2627,9 +2672,9 @@ function renderGameForm(){
     }
   }
   function preview(){
-    const v=values(),cap=capacity(v),occ=v.publico!==''&&cap?Number(v.publico)*100/cap:null;
+    const v=values(),cap=capacity(v),manual=edit?get('jogos',edit)?.ocupacao_manual:null,occ=manual!=null?Number(manual):v.publico!==''&&cap?Number(v.publico)*100/cap:null;
     $('#capacity').textContent=cap?fmt(cap):'—';
-    $('#occupation').textContent=occ===null?'—':pct(occ);
+    $('#occupation').textContent=occ===null?'—':pct(occ)+(manual!=null?' (manual)':'');
     $('#occupation').classList.toggle('warn',occ>100);
     $('#winner').textContent=v.gols_casa===''||v.gols_fora===''||!v.casa_id||!v.fora_id?'—':Number(v.gols_casa)===Number(v.gols_fora)?'Empate':name('clubes',Number(v.gols_casa)>Number(v.gols_fora)?v.casa_id:v.fora_id);
   }
@@ -3573,7 +3618,7 @@ function renderGameForm(){
       gamePayload.tecnico_casa_id=lineup.casa.coachId||null;
       gamePayload.tecnico_fora_id=lineup.fora.coachId||null;
     }
-    if(gamePayload.publico>cap){
+    if(gamePayload.publico>cap&&(edit?get('jogos',edit)?.ocupacao_manual:null)==null){
       $('#warning-text').textContent=`A ocupação calculada é ${pct(gamePayload.publico*100/cap)}. Deseja salvar mesmo assim?`;
       const dialog=$('#warning');
       $('#cancel-warning').onclick=()=>dialog.close();
@@ -3590,10 +3635,11 @@ function renderGameList(){
   const previous=content.querySelector('#game-list');
   const all=filtered().sort((a,b)=>b.data.localeCompare(a.data)||a.id.localeCompare(b.id));
   const {pages,current,start,end}=gamePageWindow(all.length,gamePage);gamePage=current;
-  const rows=all.slice(start,end).map(j=>[date(j.data),esc(name('campeonatos',j.campeonato_id)),esc(j.rodada),esc(name('clubes',j.casa_id)),fmt(j.gols_casa),fmt(j.gols_fora),esc(name('clubes',j.fora_id)),esc(name('estadios',j.estadio_id)),fmt(j.publico),`<span class="${j.ocupacao>100?'warn':''}">${pct(j.ocupacao)}</span>`,esc(j.vencedor_id?name('clubes',j.vencedor_id):'Empate'),j._pending?'<span class="saving-pill">Salvando…</span>':actions(j)]);
+  const rows=all.slice(start,end).map(j=>[date(j.data),esc(name('campeonatos',j.campeonato_id)),esc(j.rodada),esc(name('clubes',j.casa_id)),fmt(j.gols_casa),fmt(j.gols_fora),esc(name('clubes',j.fora_id)),esc(name('estadios',j.estadio_id)),fmt(j.publico),`<span class="${j.ocupacao>100?'warn':''}">${pct(j.ocupacao)}</span>${j.ocupacao_manual!=null?' <small title="Valor editado manualmente">manual</small>':''}${j._pending?'':` <button type="button" class="secondary" data-occupancy="${esc(j.id)}" title="Editar taxa de ocupação" aria-label="Editar taxa de ocupação">✎</button>`}`,esc(j.vencedor_id?name('clubes',j.vencedor_id):'Empate'),j._pending?'<span class="saving-pill">Salvando…</span>':actions(j)]);
   const p=table(['Data','Campeonato','Rodada','Casa','Gols casa','Gols fora','Fora','Estádio','Público','Tx. ocupação','Vencedor','Ações'],rows);p.id='game-list';
   if(previous)previous.replaceWith(p);
   bindActions(p,'jogos');
+  p.querySelectorAll('[data-occupancy]').forEach(b=>b.onclick=()=>openOccupancyDialog(b.dataset.occupancy));
   const nav=document.createElement('div');nav.className='pagination';nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Paginação de jogos');
   nav.innerHTML=`<span class="pagination-summary" role="status">Mostrando ${fmt(all.length?start+1:0)}–${fmt(end)} de ${fmt(all.length)} jogos</span><div class="pagination-controls"><button type="button" class="secondary" data-step="first" ${current===1?'disabled':''} aria-label="Primeira página">Primeira</button><button type="button" class="secondary" data-step="prev" ${current===1?'disabled':''}>Anterior</button><span class="page-indicator">Página ${fmt(current)} de ${fmt(pages)}</span><button type="button" class="secondary" data-step="next" ${current===pages?'disabled':''}>Próxima</button><button type="button" class="secondary" data-step="last" ${current===pages?'disabled':''} aria-label="Última página">Última</button></div>`;
   nav.querySelectorAll('button').forEach(b=>b.onclick=()=>{gamePage=({first:1,prev:current-1,next:current+1,last:pages})[b.dataset.step];renderGameList()});p.append(nav);

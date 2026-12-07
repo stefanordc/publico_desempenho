@@ -14,6 +14,8 @@ Aplicação web estática (HTML, CSS, JavaScript) conectada ao projeto Supabase 
 
 ## Regras
 
+- Taxa de ocupação: ao mudar a capacidade de um estádio, o app pergunta se deve atualizar os jogos já cadastrados (também há o botão Atualizar jogos em Cadastros > Estádios). Na lista de jogos, o botão ✎ define uma taxa manual ou volta ao cálculo automático. Requer `migration_ocupacao_dinamica.sql`.
+
 - No cadastro de partidas, os botões Fixar ao lado de Data, Campeonato e Rodada mantêm os valores bloqueados para os próximos jogos. Clique em Fixado · soltar para liberar o campo. As preferências são guardadas no navegador por sessão de usuário e não interferem na edição de partidas existentes.
 
 - A sessão anônima é mantida pelo navegador e cada sessão de usuário acessa apenas os próprios registros (RLS). Use o mesmo navegador, perfil e endereço localhost:8081; limpar os dados do site ou trocar de navegador pode impedir o acesso aos registros anteriores. A chave pública está no frontend; nenhuma chave administrativa é usada.
