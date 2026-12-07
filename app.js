@@ -3899,10 +3899,99 @@ function clubDetail(){
   const agePanel=panel(`<h2>Vitórias por comparação de idade contra o adversário</h2><div class="scroll"><table><thead><tr><th>Cenário</th><th>Jogos</th><th>Vitórias</th><th>Empates</th><th>Derrotas</th><th>% Vitórias</th></tr></thead><tbody>${ageCompRows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
   agePanel.id='club-age-summary';
 
+  const split=document.createElement('div');split.className='club-split';
+  const left=document.createElement('div'),right=document.createElement('div');
+  left.className='club-split-table';right.className='club-split-stadium';
+  const mark=content.children.length;
   clubScorersTable(clubId,games);
-
+  left.append(...[...content.children].slice(mark));
+  clubStadiumSection(clubId,games,total);
+  right.append(...[...content.children].slice(mark));
+  split.append(left,right);content.append(split);
+}
+function clubStadiumSection(clubId,games,total){
+  const homeGames=games.filter(j=>j.casa_id===clubId);
+  const occupancy=homeGames.length?stats(homeGames).ocup:null;
   sectionHeading('Público como mandante');
-  metrics([['Média de público',orDash(total.media,fmt),{sub:`${fmt(total.mandos)} ${total.mandos===1?'jogo':'jogos'} em casa`}],['Público total',fmt(total.publico)]]);
+  metrics([['Jogos em casa',fmt(total.mandos)],['Média de público',total.media===null?'—':fmt(total.media)],['Público total',fmt(total.publico)],['Taxa de ocupação média',occupancy===null?'—':pct(occupancy)]]);
+  // Estádio mais usado como mandante no filtro; sem jogos, o cadastrado para o clube.
+  const mostUsed=[...group(homeGames,j=>j.estadio_id)].sort((a,b)=>b[1].length-a[1].length)[0]?.[0];
+  const stadium=get('estadios',mostUsed)||data.estadios.find(e=>stadiumClubIds(e).includes(clubId));
+  if(!stadium){panel('<div class="empty">Nenhum estádio cadastrado para este clube.</div>');return}
+  const share=Math.min(1,Math.max(0,(occupancy??0)/100));
+  const p=panel(`<div class="stadium-head">${img(stadium)}<div><h2>${esc(stadium.nome)}</h2><p>Capacidade: ${fmt(stadium.capacidade)}</p></div></div><div class="seat-legend"><span class="taken">Ocupado${occupancy===null?'':` (${pct(occupancy)})`}</span><span class="free">Livre</span></div><h3>Vista de cima</h3>${stadiumTopView(share)}<h3>Vista de dentro do campo</h3>${stadiumInsideView(share)}<p class="stadium-note">${occupancy===null?'Sem jogos em casa neste filtro.':'Ilustração de um estádio padrão: a proporção de cadeiras verdes representa a ocupação média, não os lugares reais.'}</p>`);
+  p.id='club-stadium';
+}
+// Sorteio fixo por cadeira, para o desenho não mudar a cada abertura.
+function seatOrder(count,share){
+  const order=Array.from({length:count},(_,i)=>[Math.imul(i+1,2654435761)>>>0,i]).sort((a,b)=>a[0]-b[0]);
+  return new Set(order.slice(0,Math.round(count*share)).map(x=>x[1]));
+}
+// Fileiras de cadeiras ao redor de um campo de 105 x 68 (metros), com cantos arredondados.
+function stadiumSeats(rows,rowGap,seatGap){
+  const seats=[];
+  for(let row=0;row<rows;row++){
+    const off=7+row*rowGap,r=9+off,hx=52.5+off-r,hz=34+off-r;
+    const straight=(x0,z0,x1,z1)=>{const len=Math.hypot(x1-x0,z1-z0),n=Math.floor(len/seatGap);for(let i=0;i<n;i++){if(i%14===13)continue;const t=(i+.5)/n;seats.push({x:x0+(x1-x0)*t,z:z0+(z1-z0)*t,row})}};
+    const corner=(cx,cz,from)=>{const n=Math.floor(r*Math.PI/2/seatGap);for(let i=0;i<n;i++){const a=from+(i+.5)/n*Math.PI/2;seats.push({x:cx+r*Math.cos(a),z:cz+r*Math.sin(a),row})}};
+    straight(-hx,-hz-r,hx,-hz-r);corner(hx,-hz,-Math.PI/2);
+    straight(hx+r,-hz,hx+r,hz);corner(hx,hz,0);
+    straight(hx,hz+r,-hx,hz+r);corner(-hx,hz,Math.PI/2);
+    straight(-hx-r,hz,-hx-r,-hz);corner(-hx,-hz,Math.PI);
+  }
+  return seats;
+}
+const PITCH_LINES=(()=>{
+  const rect=(x0,z0,x1,z1)=>[[x0,z0],[x1,z0],[x1,z1],[x0,z1],[x0,z0]];
+  const circle=Array.from({length:41},(_,i)=>[9.15*Math.cos(i/40*2*Math.PI),9.15*Math.sin(i/40*2*Math.PI)]);
+  return [rect(-52.5,-34,52.5,34),[[0,-34],[0,34]],circle,rect(-52.5,-20.15,-36,20.15),rect(36,-20.15,52.5,20.15),rect(-52.5,-9.15,-47,9.15),rect(47,-9.15,52.5,9.15)];
+})();
+function stadiumTopView(share){
+  const seats=stadiumSeats(11,2.1,1.9),taken=seatOrder(seats.length,share);
+  const paths=['',''];
+  seats.forEach((s,i)=>paths[taken.has(i)?1:0]+=`M${(s.x-.65).toFixed(1)} ${(s.z-.65).toFixed(1)}h1.3v1.3h-1.3z`);
+  const W=2*(52.5+31),H=2*(34+31);
+  return `<svg class="stadium-art" viewBox="${-W/2} ${-H/2} ${W} ${H}" role="img" aria-label="Estádio visto de cima"><rect x="${-W/2+1}" y="${-H/2+1}" width="${W-2}" height="${H-2}" rx="39" class="stand"/><rect x="-58.5" y="-40" width="117" height="80" rx="14" class="apron"/><rect x="-52.5" y="-34" width="105" height="68" class="grass"/>${PITCH_LINES.map(l=>`<polyline class="line" points="${l.map(p=>p.join(',')).join(' ')}"/>`).join('')}<path class="seat-free" d="${paths[0]}"/><path class="seat-taken" d="${paths[1]}"/></svg>`;
+}
+// Projeção em perspectiva: câmera dentro do campo, olhando para o gol do fundo.
+function stadiumInsideView(share){
+  const W=1000,H=500,F=470,eye={x:-22,y:11,z:0},horizon=205,near=1;
+  const cam=(x,y,z)=>({d:x-eye.x,s:z-eye.z,h:y-eye.y});
+  const screen=c=>[W/2+F*c.s/c.d,horizon-F*c.h/c.d];
+  // Recorta o polígono no plano próximo para nada "atrás" da câmera distorcer o desenho.
+  const poly=(points,cls)=>{
+    const pts=points.map(p=>cam(...p)),out=[];
+    pts.forEach((a,i)=>{const b=pts[(i+1)%pts.length];if(a.d>=near)out.push(a);if((a.d>=near)!==(b.d>=near)){const t=(near-a.d)/(b.d-a.d);out.push({d:near,s:a.s+(b.s-a.s)*t,h:a.h+(b.h-a.h)*t})}});
+    return out.length>2?`<polygon class="${cls}" points="${out.map(c=>screen(c).map(v=>v.toFixed(1)).join(',')).join(' ')}"/>`:'';
+  };
+  const rows=18,rowGap=1.4,rise=1.3,height=row=>1.5+row*rise;
+  const ring=off=>{const r=9+off,hx=52.5+off-r,hz=34+off-r,pts=[];for(const [cx,cz,from] of [[hx,-hz,-Math.PI/2],[hx,hz,0],[-hx,hz,Math.PI/2],[-hx,-hz,Math.PI]])for(let i=0;i<=10;i++){const a=from+i/10*Math.PI/2;pts.push([cx+r*Math.cos(a),cz+r*Math.sin(a)])}pts.push(pts[0]);return pts};
+  const inner=ring(6),outer=ring(7+rows*rowGap),top=height(rows);
+  let bowl='';
+  for(let i=0;i<inner.length-1;i++){
+    const [a,b,c,d]=[inner[i],inner[i+1],outer[i+1],outer[i]];
+    bowl+=poly([[a[0],0,a[1]],[b[0],0,b[1]],[b[0],1.2,b[1]],[a[0],1.2,a[1]]],'wall')+poly([[a[0],1.2,a[1]],[b[0],1.2,b[1]],[c[0],top,c[1]],[d[0],top,d[1]]],'stand')+poly([[d[0],top,d[1]],[c[0],top,c[1]],[c[0],top+3,c[1]],[d[0],top+3,d[1]]],'wall');
+  }
+  let pitch=poly([[-58,0,-40],[58,0,-40],[58,0,40],[-58,0,40]],'apron');
+  for(let i=0;i<10;i++)pitch+=poly([[-52.5+i*10.5,0,-34],[-42+i*10.5,0,-34],[-42+i*10.5,0,34],[-52.5+i*10.5,0,34]],i%2?'grass':'grass-alt');
+  for(const line of PITCH_LINES)for(let i=0;i<line.length-1;i++){
+    let a=cam(line[i][0],0,line[i][1]),b=cam(line[i+1][0],0,line[i+1][1]);
+    if(a.d<near&&b.d<near)continue;
+    const clip=(p,q)=>{const t=(near-p.d)/(q.d-p.d);return {d:near,s:p.s+(q.s-p.s)*t,h:p.h+(q.h-p.h)*t}};
+    if(a.d<near)a=clip(a,b);else if(b.d<near)b=clip(b,a);
+    const [x1,y1]=screen(a),[x2,y2]=screen(b);
+    pitch+=`<line class="line" x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"/>`;
+  }
+  const goal=[[52.5,0,-3.66],[52.5,2.44,-3.66],[52.5,2.44,3.66],[52.5,0,3.66]].map(p=>screen(cam(...p)).map(v=>v.toFixed(1)).join(',')).join(' ');
+  const seats=stadiumSeats(rows,rowGap,1.25),taken=seatOrder(seats.length,share),paths=['',''];
+  seats.forEach((s,i)=>{
+    const c=cam(s.x,height(s.row)+.6,s.z);
+    if(c.d<6)return;
+    const [x,y]=screen(c),size=Math.min(11,F*.85/c.d);
+    if(x<-10||x>W+10)return;
+    paths[taken.has(i)?1:0]+=`M${(x-size/2).toFixed(1)} ${(y-size/2).toFixed(1)}h${size.toFixed(1)}v${size.toFixed(1)}h${(-size).toFixed(1)}z`;
+  });
+  return `<svg class="stadium-art inside" viewBox="0 0 ${W} ${H}" role="img" aria-label="Estádio visto de dentro do campo"><rect width="${W}" height="${H}" class="sky"/>${bowl}${pitch}<path class="seat-free" d="${paths[0]}"/><path class="seat-taken" d="${paths[1]}"/><polyline class="goal" points="${goal}"/></svg>`;
 }
 // Posição informada na rodada N = posição no início de N; a da rodada N+1 = posição no fim de N.
 function roundPositions(clubId,games){
