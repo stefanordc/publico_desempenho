@@ -235,3 +235,13 @@ tbody tr.is-selected td{background:rgba(119,215,176,.1)}
 @media(max-width:900px){.club-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:520px){.club-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(min-width:900px){.metrics.metrics-4{grid-template-columns:repeat(4,minmax(0,1fr))}}
+
+.chart.pos-chart{min-width:640px;margin:0 auto}
+.chart.pos-chart polyline{stroke-width:1.5}
+#club-scorers table{width:auto}
+#club-scorers th,#club-scorers td{padding-left:16px;padding-right:16px}
+#club-scorers th.sort{padding:0}
+#club-scorers td.col-left{text-align:left}
+.player-cell{display:inline-flex;align-items:center;gap:9px}
+.player-cell img,.player-blank{width:30px;height:30px;margin:0;border-radius:50%;object-fit:cover;flex-shrink:0}
+.player-blank{background:var(--surface2);border:1px solid var(--line)}

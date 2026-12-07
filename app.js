@@ -3922,10 +3922,10 @@ function roundPositionCharts(clubId,games){
   const groups=[...group(games,j=>j.campeonato_id+'|'+gameSeason(j))].map(([key,arr])=>{const [camp,season]=key.split('|');return {camp,season,points:roundPositions(clubId,arr),size:championshipTeamCount(camp,arr[0].data.slice(0,4))}}).filter(g=>g.points.length);
   if(!groups.length){panel('<div class="empty">Nenhum jogo deste filtro tem a posição na tabela informada.</div>');return}
   for(const g of groups){
-    const W=Math.max(680,g.points.length*48+80),H=300,left=48,top=20,bottom=44;
+    const W=Math.max(1100,g.points.length*40+80),H=240,left=40,top=14,bottom=34;
     const x=i=>left+(g.points.length===1?(W-left-24)/2:i*(W-left-24)/(g.points.length-1));
     const y=pos=>top+(pos-1)*(H-top-bottom)/Math.max(1,g.size-1);
-    let svg=`<svg class="chart" viewBox="0 0 ${W} ${H}" style="min-width:${Math.min(W,1400)}px" role="img" aria-label="Posição por rodada">`;
+    let svg=`<svg class="chart pos-chart" viewBox="0 0 ${W} ${H}" style="max-width:${W}px" role="img" aria-label="Posição por rodada">`;
     for(const pos of [...new Set([1,Math.round(g.size/4),Math.round(g.size/2),Math.round(g.size*3/4),g.size])].filter(p=>p>=1))svg+=`<line x1="${left}" y1="${y(pos)}" x2="${W-24}" y2="${y(pos)}"/><text x="${left-8}" y="${y(pos)+4}" text-anchor="end">${pos}º</text>`;
     for(const [key,label,cls] of [['start','Início da rodada','pos-start'],['end','Fim da rodada','pos-end']]){
       let segment=[];
@@ -3933,11 +3933,11 @@ function roundPositionCharts(clubId,games){
       g.points.forEach((p,i)=>{
         if(p[key]===null){flush();return}
         segment.push(`${x(i)},${y(p[key])}`);
-        svg+=`<circle class="${cls}" cx="${x(i)}" cy="${y(p[key])}" r="${key==='start'?6:4}"><title>Rodada ${p.round} · ${label}: ${p[key]}º</title></circle>`;
+        svg+=`<circle class="${cls}" cx="${x(i)}" cy="${y(p[key])}" r="${key==='start'?4:2.5}"><title>Rodada ${p.round} · ${label}: ${p[key]}º</title></circle>`;
       });
       flush();
     }
-    g.points.forEach((p,i)=>svg+=`<text x="${x(i)}" y="${H-14}" text-anchor="middle">R${p.round}</text>`);
+    g.points.forEach((p,i)=>svg+=`<text x="${x(i)}" y="${H-10}" text-anchor="middle">R${p.round}</text>`);
     const rows=g.points.map(p=>`<td>${p.start===null?'—':p.start+'º'}</td>`).join(''),ends=g.points.map(p=>`<td>${p.end===null?'—':p.end+'º'}</td>`).join('');
     panel(`<h2>${esc(name('campeonatos',g.camp))} · ${esc(g.season)}</h2><div class="pos-legend"><span class="pos-start">Início da rodada</span><span class="pos-end">Fim da rodada</span></div><div class="scroll chart-wrap">${svg}</svg></div><div class="scroll"><table><thead><tr><th>Rodada</th>${g.points.map(p=>`<th>${p.round}</th>`).join('')}</tr></thead><tbody><tr><td>Início</td>${rows}</tr><tr><td>Fim</td>${ends}</tr></tbody></table></div>`);
   }
@@ -3945,13 +3945,15 @@ function roundPositionCharts(clubId,games){
 function clubScorersTable(clubId,games){
   const gameIds=new Set(games.map(j=>j.id)),goals=new Map();
   for(const g of data.jogo_gols)if(g.clube_id===clubId&&gameIds.has(g.jogo_id))goals.set(g.jogador_id,(goals.get(g.jogador_id)||0)+Number(g.gols));
+  const played=new Map();
+  for(const r of data.jogo_jogadores)if(r.clube_id===clubId&&gameIds.has(r.jogo_id)){if(!played.has(r.jogador_id))played.set(r.jogador_id,new Set());played.get(r.jogador_id).add(r.jogo_id)}
   // Elenco atual + quem atuou ou marcou pelo clube no filtro.
   const ids=new Set([...data.jogadores.filter(p=>p.clube_id===clubId).map(p=>p.id),...data.jogo_jogadores.filter(r=>r.clube_id===clubId&&gameIds.has(r.jogo_id)).map(r=>r.jogador_id),...goals.keys()]);
   const rows=[...ids].map(id=>get('jogadores',id)).filter(p=>p&&p.posicao!=='Técnico').map(p=>{
-    const gols=goals.get(p.id)||0;
-    return {values:{camisa:p.numero_camisa,nome:p.nome_popular,posicao:p.posicao,gols},cells:[p.numero_camisa??'—',esc(p.nome_popular),esc(p.posicao||'—'),fmt(gols)]};
+    const gols=goals.get(p.id)||0,jogos=played.get(p.id)?.size||0;
+    return {values:{camisa:p.numero_camisa,nome:p.nome_popular,posicao:p.posicao,jogos,gols},cells:[p.numero_camisa??'—',`<span class="player-cell">${img(p)||'<span class="player-blank" aria-hidden="true"></span>'}${esc(p.nome_popular)}</span>`,esc(p.posicao||'—'),fmt(jogos),fmt(gols)]};
   });
-  const columns=[['camisa','Camisa','number'],['nome','Jogador','string'],['posicao','Posição','string'],['gols','Gols','number']].map(([key,label,type])=>({key,label,type,defaultDir:key==='gols'?'desc':'asc'}));
+  const columns=[['camisa','Camisa','number'],['nome','Jogador','string'],['posicao','Posição','string'],['jogos','Jogos','number'],['gols','Gols','number']].map(([key,label,type])=>({key,label,type,defaultDir:key==='gols'||key==='jogos'?'desc':'asc',className:key==='nome'||key==='posicao'?'col-left':''}));
   sectionHeading('Jogadores e gols');
   const renderScorers=()=>{
     const prev=content.querySelector('#club-scorers');
