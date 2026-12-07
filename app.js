@@ -2369,13 +2369,24 @@ function cadastros(){
   bindActions(list,reg);
   list.querySelectorAll('[data-sync-capacity]').forEach(b=>b.onclick=()=>syncStadiumCapacity(b.dataset.syncCapacity));
 }
-function filtered(){return data.jogos.filter(j=>(!filter.camp||j.campeonato_id===filter.camp)&&(!filter.year||j.data.startsWith(filter.year))&&(!filter.club||j.casa_id===filter.club||j.fora_id===filter.club))}
-function filters({club=false,metric=false,metricOptions=metricNames,campRequired=false,campValue=filter.camp,yearsList=null,onCampChange=null,onClear=null}={}){
+// Ordem sugerida das fases em texto; nomes fora da lista entram depois delas (alfabéticos) e antes dos números.
+const ROUND_PHASE_ORDER=['fase 1','fase 2','fase 3','fase 4','fase 5','playoff','1/32','oitavas de final','quartas de final','semifinal','final'];
+function roundKey(rodada){const key=normalizeText(rodada);return /^\d+$/.test(key)?String(Number(key)):key}
+function roundOptions(games){
+  const found=new Map();
+  for(const j of games){const key=roundKey(j.rodada);if(key&&!found.has(key))found.set(key,String(j.rodada).trim())}
+  const rank=key=>/^\d+$/.test(key)?[2,Number(key)]:ROUND_PHASE_ORDER.includes(key)?[0,ROUND_PHASE_ORDER.indexOf(key)]:[1,0];
+  return [...found].map(([key,label])=>({key,label})).sort((a,b)=>{const x=rank(a.key),y=rank(b.key);return x[0]-y[0]||x[1]-y[1]||a.label.localeCompare(b.label,'pt-BR',{numeric:true})});
+}
+function filtered(){return data.jogos.filter(j=>(page!=='jogos'||!filter.round||roundKey(j.rodada)===filter.round)&&(!filter.camp||j.campeonato_id===filter.camp)&&(!filter.year||j.data.startsWith(filter.year))&&(!filter.club||j.casa_id===filter.club||j.fora_id===filter.club))}
+function filters({round=false,club=false,metric=false,metricOptions=metricNames,campRequired=false,campValue=filter.camp,yearsList=null,onCampChange=null,onClear=null}={}){
   const div=document.createElement('div');div.className='filters';
   const campItems=options('campeonatos');
   const years=yearsList??[...new Set(data.jogos.map(j=>j.data.slice(0,4)))].sort().reverse();
   const clubOptions=matchClubOptions(campValue);
-  div.innerHTML=combo('Campeonato','camp',campItems,campValue,!campRequired)+`<label>Ano<select id="year"><option value="">Todos</option>${years.map(y=>`<option ${filter.year===y?'selected':''}>${y}</option>`).join('')}</select></label>`+(club?combo('Clube','club',clubOptions,filter.club,true):'')+(metric?`<label>Indicador do gráfico<select id="metric">${Object.entries(metricOptions).map(([k,v])=>`<option value="${k}" ${filter.metric===k?'selected':''}>${v}</option>`).join('')}</select></label>`:'')+'<button class="secondary" type="button" id="clearfilters">Limpar filtros</button>';
+  const rounds=round?roundOptions(data.jogos.filter(j=>(!filter.camp||j.campeonato_id===filter.camp)&&(!filter.year||j.data.startsWith(filter.year)))):[];
+  if(round&&filter.round&&!rounds.some(r=>r.key===filter.round))filter.round='';
+  div.innerHTML=combo('Campeonato','camp',campItems,campValue,!campRequired)+`<label>Ano<select id="year"><option value="">Todos</option>${years.map(y=>`<option ${filter.year===y?'selected':''}>${y}</option>`).join('')}</select></label>`+(round?`<label>Rodada<select id="round"><option value="">Todas</option>${rounds.map(r=>`<option value="${esc(r.key)}" ${filter.round===r.key?'selected':''}>${esc(r.label)}</option>`).join('')}</select></label>`:'')+(club?combo('Clube','club',clubOptions,filter.club,true):'')+(metric?`<label>Indicador do gráfico<select id="metric">${Object.entries(metricOptions).map(([k,v])=>`<option value="${k}" ${filter.metric===k?'selected':''}>${v}</option>`).join('')}</select></label>`:'')+'<button class="secondary" type="button" id="clearfilters">Limpar filtros</button>';
   content.append(div);
   const campCombo=bindCombo(div,'camp',campItems,v=>{
     if(onCampChange){onCampChange(v);return}
@@ -2383,6 +2394,7 @@ function filters({club=false,metric=false,metricOptions=metricNames,campRequired
   },!campRequired,campRequired?{restoreOnEmpty:()=>{const current=campItems.find(x=>x.id===campValue);if(current)campCombo.choose(current,false)}}:{});
   if(club)bindCombo(div,'club',clubOptions,v=>{filter.club=v;gamePage=1;clubPage=1;render()},true);
   div.querySelector('#year').onchange=e=>{filter.year=e.target.value;gamePage=1;clubPage=1;render()};
+  if(round)div.querySelector('#round').onchange=e=>{filter.round=e.target.value;gamePage=1;render()};
   if(metric)div.querySelector('#metric').onchange=e=>{filter.metric=e.target.value;render()};
   div.querySelector('#clearfilters').onclick=()=>{if(onClear){onClear();return}filter={camp:'',year:'',club:'',metric:'media'};gamePage=1;clubPage=1;render()};
 }
@@ -2581,7 +2593,7 @@ function jogos(){
   toolbar.innerHTML='<h2>Partidas cadastradas</h2><button type="button" id="new-game-btn">Inserir jogo</button>';
   toolbar.querySelector('#new-game-btn').onclick=()=>{edit=null;jogosView='form';notify('');render();window.scrollTo({top:0,behavior:'smooth'})};
   content.append(toolbar);
-  filters({club:true});
+  filters({club:true,round:true});
   const js=filtered();
   const total=js.length;
   const homeGoals=js.reduce((s,j)=>s+(Number(j.gols_casa)||0),0);
@@ -2665,15 +2677,6 @@ function renderGameForm(){
     const n=Number(raw);
     return Number.isInteger(n)&&n>0?n:0;
   };
-  const positionsRow=form.querySelector('#positions-row');
-  function syncPositionsVisibility(){
-    const hide=isFirstRound(f.elements.namedItem('rodada').value);
-    positionsRow.hidden=hide;
-    if(hide){
-      f.elements.namedItem('posicao_casa').value='';
-      f.elements.namedItem('posicao_fora').value='';
-    }
-  }
   function preview(){
     const v=values(),cap=capacity(v),manual=edit?get('jogos',edit)?.ocupacao_manual:null,occ=manual!=null?Number(manual):v.publico!==''&&cap?Number(v.publico)*100/cap:null;
     $('#capacity').textContent=cap?fmt(cap):'—';
@@ -3343,7 +3346,6 @@ function renderGameForm(){
     if(!edit)selectOnlyAway();
     if(oldHome!==homeCombo.hidden.value)sideControllers.casa.setClub(homeCombo.hidden.value);
     if(oldAway!==awayCombo.hidden.value)sideControllers.fora.setClub(awayCombo.hidden.value);
-    syncPositionsVisibility();
     preview();
   }
   const campCombo=bindCombo(form,'campeonato_id',options('campeonatos'),refreshClubSelections,false,{onClear:refreshClubSelections});
@@ -3405,7 +3407,6 @@ function renderGameForm(){
   f.elements.namedItem('data').addEventListener('input',refreshClubSelections);
   f.elements.namedItem('data').addEventListener('change',refreshClubSelections);
   f.oninput=preview;
-  syncPositionsVisibility();
   preview();
   form.querySelector('[data-cancel]').addEventListener('click',()=>{edit=null;jogosView='list';notify('');render()});
 
@@ -3527,14 +3528,12 @@ function renderGameForm(){
     if(!cap)return fail('Estádio sem capacidade válida.');
 
     const roundTrim=v.rodada.trim();
-    const firstRound=isFirstRound(roundTrim);
-    let posCasa=null, posFora=null;
-    if(!firstRound){
-      posCasa=Number(v.posicao_casa);posFora=Number(v.posicao_fora);
-      if(!v.posicao_casa||!v.posicao_fora||!Number.isInteger(posCasa)||posCasa<1||!Number.isInteger(posFora)||posFora<1){
-        return fail('Informe a posição do mandante e a posição do visitante na tabela (obrigatório a partir da 2ª rodada).');
-      }
-    }
+    // Obrigatória só em rodadas numéricas a partir da 2ª; na 1ª e em fases (Final, Playoff…) é opcional.
+    const positionRequired=/^(?:rodada\s*)?\d+[ªº°]?$/i.test(roundTrim)&&!isFirstRound(roundTrim);
+    const posCasa=v.posicao_casa?Number(v.posicao_casa):null, posFora=v.posicao_fora?Number(v.posicao_fora):null;
+    const invalidPos=p=>p!==null&&(!Number.isInteger(p)||p<1);
+    if(positionRequired&&(posCasa===null||posFora===null))return fail('Informe a posição do mandante e a posição do visitante na tabela (obrigatório a partir da 2ª rodada).');
+    if(invalidPos(posCasa)||invalidPos(posFora))return fail('Informe posições válidas (números inteiros a partir de 1).');
 
     const golsCasa=Number(v.gols_casa), golsFora=Number(v.gols_fora);
     const formacaoCasa=lineup.casa.formation.trim(), formacaoFora=lineup.fora.formation.trim();
