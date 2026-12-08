@@ -999,7 +999,38 @@ let clubList={camp:'',season:'current'}, clubView={camp:'',season:'current'}, cl
 const names={home:['Visão geral','Acompanhe os indicadores da sua base de futebol.'],cadastros:['Cadastros','Gerencie campeonatos, clubes, estádios e jogadores.'],jogos:['Jogos','Consulte indicadores e registre partidas com escalações e gols.'],clubes:['Clubes','Escolha um clube para ver os resultados, a tabela, o elenco e o público.'],analise:['Análise de público','Compare clubes, campeonatos e rodadas.'],desempenho:['Desempenho','Classificação e indicadores de cada clube.']};
 const get=(t,id)=>data[t].find(x=>x.id===id), name=(t,id)=>get(t,id)?.nome??'—', playerName=id=>get('jogadores',id)?.nome_popular??'—', date=v=>v?v.split('-').reverse().join('/'):'—', img=x=>x?.imagem&&/^(?:data:image\/(?:png|jpeg|webp);base64,|https?:\/\/)/i.test(x.imagem)?`<img src="${esc(x.imagem)}" alt="" referrerpolicy="no-referrer">`:'';
 function dateTime(v){if(!v)return '—';const d=new Date(v);if(Number.isNaN(d.getTime()))return '—';return d.toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).replace(', ',' ')}
-function notify(m,error=false){let el=$('#notice');el.textContent=m;el.hidden=!m;el.classList.toggle('error',error)}
+let toastTimer=null;
+function showToast(m,error=false){
+  let el=document.getElementById('toast');
+  if(!m){
+    if(el)el.hidden=true;
+    if(toastTimer){clearTimeout(toastTimer);toastTimer=null}
+    return;
+  }
+  if(!el){
+    el=document.createElement('div');
+    el.id='toast';
+    el.className='toast';
+    el.setAttribute('aria-live','polite');
+    document.body.append(el);
+  }
+  el.setAttribute('role',error?'alert':'status');
+  el.classList.toggle('error',error);
+  el.innerHTML=`<span class="toast-text">${esc(m)}</span><button type="button" class="toast-close" aria-label="Fechar aviso">×</button>`;
+  el.querySelector('.toast-close').onclick=()=>{el.hidden=true;if(toastTimer){clearTimeout(toastTimer);toastTimer=null}};
+  el.hidden=false;
+  if(toastTimer)clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>{el.hidden=true;toastTimer=null},error?6500:4500);
+}
+function notify(m,error=false){
+  let el=$('#notice');
+  el.textContent=m;
+  el.hidden=!m;
+  el.classList.toggle('error',error);
+  if(!m){showToast('');return}
+  const rect=el.getBoundingClientRect();
+  if(rect.bottom<20||rect.top>window.innerHeight)showToast(m,error);
+}
 function theme(v){document.documentElement.dataset.theme=v;localStorage.setItem('pd-theme',v);$('#theme').value=v}theme(localStorage.getItem('pd-theme')==='light'?'light':'dark');$('#theme').onchange=e=>theme(e.target.value);
 function setSidebarPinned(pinned){
   document.documentElement.dataset.sidebar=pinned?'pinned':'auto';
@@ -1018,19 +1049,24 @@ $('#sidebar-pin')?.addEventListener('click',()=>{
   if(!next)$('#sidebar-pin').blur();
 });
 function isMissingTableError(error){return Boolean(error&&(error.code==='42P01'||error.code==='PGRST205'||/does not exist|Could not find the table/i.test(error.message||'')))}
+const tablePageSizes={jogadores:120,estadios:100};
 async function load(){
   schemaPending=false;
   const result=await Promise.all(tables.map(async t=>{
-    let rows=[],start=0;
+    let rows=[],start=0,pageSize=tablePageSizes[t]||500;
     while(true){
-      let {data:r,error}=await db.from(t).select('*').order('id').range(start,start+499);
+      let {data:r,error}=await db.from(t).select('*').order('id').range(start,start+pageSize-1);
       if(error){
         if(extendedTables.includes(t)&&isMissingTableError(error)){schemaPending=true;return [t,[]]}
+        if(error.code==='57014'&&pageSize>25){
+          pageSize=Math.max(25,Math.floor(pageSize/2));
+          continue;
+        }
         throw error;
       }
       rows.push(...r);
-      if(r.length<500)break;
-      start+=500;
+      if(r.length<pageSize)break;
+      start+=r.length;
     }
     return [t,rows];
   }));
@@ -2023,9 +2059,313 @@ function openOccupancyDialog(gameId){
   dialog.querySelector('[data-close]').onclick=()=>dialog.close();
   dialog.showModal();
 }
-async function remove(t,id){if(!confirm('Excluir este registro?'))return;try{const {error}=await db.from(t).delete().eq('id',id);if(error)throw error;await load();edit=null;image=null;render();notify('Registro excluído.')}catch(e){notify('Não foi possível excluir. Verifique se há registros relacionados. '+e.message,true)}}
+function getPlayerLinkedGamesMap(){
+  const map=new Map();
+  const link=(playerId,gameId)=>{
+    if(!playerId||!gameId)return;
+    if(!map.has(playerId))map.set(playerId,new Set());
+    map.get(playerId).add(gameId);
+  };
+  for(const r of data.jogo_jogadores||[])link(r.jogador_id,r.jogo_id);
+  for(const g of data.jogo_gols||[])link(g.jogador_id,g.jogo_id);
+  for(const j of data.jogos||[]){
+    if(j.tecnico_casa_id)link(j.tecnico_casa_id,j.id);
+    if(j.tecnico_fora_id)link(j.tecnico_fora_id,j.id);
+  }
+  return map;
+}
+function applyLocalDelete(t,ids){
+  const idSet=new Set(ids);
+  if(!idSet.size)return;
+  data[t]=(data[t]||[]).filter(r=>!idSet.has(r.id));
+  if(t==='estadios'){
+    data.estadio_clubes=(data.estadio_clubes||[]).filter(r=>!idSet.has(r.estadio_id));
+  }else if(t==='jogos'){
+    data.jogo_jogadores=(data.jogo_jogadores||[]).filter(r=>!idSet.has(r.jogo_id));
+    data.jogo_gols=(data.jogo_gols||[]).filter(r=>!idSet.has(r.jogo_id));
+  }else if(t==='jogadores'){
+    for(const id of idSet)selectedPlayerIds.delete(id);
+    if(lastSelectedPlayerId&&idSet.has(lastSelectedPlayerId))lastSelectedPlayerId=null;
+  }
+}
+function describeRecordForDelete(t,item){
+  if(!item)return {title:'Excluir registro',label:'este registro',detail:''};
+  if(t==='jogadores'){
+    const club=item.clube_id?name('clubes',item.clube_id):'Sem clube';
+    const parts=[item.posicao,club,item.numero_camisa!=null?`#${item.numero_camisa}`:''].filter(Boolean);
+    return {title:'Excluir jogador',label:item.nome_popular||'Jogador',detail:parts.join(' · ')};
+  }
+  if(t==='jogos')return {title:'Excluir partida',label:describe(item),detail:date(item.data)};
+  if(t==='clubes')return {title:'Excluir clube',label:item.nome||'Clube',detail:item.pais||''};
+  if(t==='estadios')return {title:'Excluir estádio',label:item.nome||'Estádio',detail:item.pais||''};
+  if(t==='campeonatos')return {title:'Excluir campeonato',label:item.nome||'Campeonato',detail:item.pais||''};
+  return {title:'Excluir registro',label:item.nome||'este registro',detail:''};
+}
+async function deleteIdsInDb(t,ids){
+  const uniqueIds=[...new Set(ids.filter(Boolean))];
+  const removedIds=[];
+  const blockedIds=[];
+  for(let i=0;i<uniqueIds.length;i+=50){
+    const chunk=uniqueIds.slice(i,i+50);
+    const {data:rows,error}=await db.from(t).delete().in('id',chunk).select('id');
+    if(!error){
+      const deletedSet=new Set((rows||[]).map(r=>r.id));
+      for(const id of chunk){
+        if(deletedSet.has(id))removedIds.push(id);
+      }
+      const missing=chunk.filter(id=>!deletedSet.has(id));
+      if(missing.length){
+        const {data:stillThere,error:checkErr}=await db.from(t).select('id').in('id',missing);
+        if(checkErr)throw checkErr;
+        const stillSet=new Set((stillThere||[]).map(r=>r.id));
+        for(const id of missing){
+          if(!stillSet.has(id))removedIds.push(id);
+          else blockedIds.push(id);
+        }
+      }
+      continue;
+    }
+    if(error.code==='23503'&&chunk.length>1){
+      for(const id of chunk){
+        const {data:oneRows,error:oneErr}=await db.from(t).delete().eq('id',id).select('id');
+        if(!oneErr){
+          if(oneRows?.length)removedIds.push(id);
+          else{
+            const {data:stillOne}=await db.from(t).select('id').eq('id',id).maybeSingle();
+            if(!stillOne)removedIds.push(id);
+            else blockedIds.push(id);
+          }
+        }else if(oneErr.code==='23503'){
+          blockedIds.push(id);
+        }else{
+          throw oneErr;
+        }
+      }
+      continue;
+    }
+    throw error;
+  }
+  return {removedIds,blockedIds};
+}
+function openBulkPlayerDeleteDialog(selectedIds,onDeleted){
+  if(busy||document.querySelector('#bulk-delete-player-dialog'))return;
+  const players=[...selectedIds]
+    .map(id=>get('jogadores',id))
+    .filter(p=>p&&!p._pending)
+    .sort((a,b)=>a.nome_popular.localeCompare(b.nome_popular,'pt-BR'));
+  if(!players.length){
+    notify('Selecione ao menos um jogador salvo para excluir.',true);
+    return;
+  }
+  const linkedMap=getPlayerLinkedGamesMap();
+  const items=players.map(p=>({player:p,linkedCount:linkedMap.get(p.id)?.size||0}));
+  const lockedItems=items.filter(it=>it.linkedCount>0);
+  const deletableCount=items.length-lockedItems.length;
+  const dialog=document.createElement('dialog');
+  dialog.id='bulk-delete-player-dialog';
+  dialog.setAttribute('aria-labelledby','bulk-delete-player-dialog-title');
+  dialog.innerHTML=`
+    <div class="dialog-header">
+      <div>
+        <h2 id="bulk-delete-player-dialog-title">Excluir jogadores selecionados</h2>
+        <p>Revise os jogadores marcados abaixo. Essa ação é permanente e não pode ser desfeita.</p>
+      </div>
+      <button type="button" class="secondary dialog-close" aria-label="Fechar">×</button>
+    </div>
+    ${lockedItems.length?`<div class="bulk-delete-warn">${lockedItems.length} ${lockedItems.length===1?'jogador está vinculado':'jogadores estão vinculados'} a partidas cadastradas (escalação, gols ou técnico) e não ${lockedItems.length===1?'pode ser excluído':'podem ser excluídos'}.</div>`:''}
+    <div class="bulk-section">
+      <div class="bulk-section-head">
+        <span>Jogadores para excluir (<span data-bulk-delete-count>${deletableCount}</span>${lockedItems.length?` de ${items.length}`:''})</span>
+        ${deletableCount?`<label class="no-club-check"><input type="checkbox" data-bulk-delete-toggle-all checked><span>Todos</span></label>`:''}
+      </div>
+      <div class="no-club-list">
+        ${items.map(({player:p,linkedCount})=>{
+          const meta=`<strong>${esc(p.nome_popular)}</strong>${p.posicao?` · ${esc(p.posicao)}`:''} · ${esc(p.clube_id?name('clubes',p.clube_id):'Sem clube')}`;
+          if(linkedCount>0){
+            return `<label class="no-club-chip is-locked" title="Vinculado a ${linkedCount} ${linkedCount===1?'jogo':'jogos'}"><input type="checkbox" disabled><span>${meta}</span><span class="chip-badge">${linkedCount} ${linkedCount===1?'jogo':'jogos'}</span></label>`;
+          }
+          return `<label class="no-club-chip"><input type="checkbox" data-bulk-delete-id="${esc(p.id)}" checked><span>${meta}</span></label>`;
+        }).join('')}
+      </div>
+    </div>
+    <div class="dialog-message" role="alert" hidden></div>
+    <div class="actions">
+      <button type="button" class="danger" data-confirm-bulk-delete ${deletableCount?'':'disabled'}>Excluir ${deletableCount} ${deletableCount===1?'jogador':'jogadores'}</button>
+      <button type="button" class="secondary" data-cancel-bulk-delete>Cancelar</button>
+    </div>
+  `;
+  document.body.append(dialog);
+  const confirmBtn=dialog.querySelector('[data-confirm-bulk-delete]');
+  const cancelBtn=dialog.querySelector('[data-cancel-bulk-delete]');
+  const closeBtn=dialog.querySelector('.dialog-close');
+  const messageEl=dialog.querySelector('.dialog-message');
+  const countEl=dialog.querySelector('[data-bulk-delete-count]');
+  const toggleAll=dialog.querySelector('[data-bulk-delete-toggle-all]');
+  const checks=[...dialog.querySelectorAll('[data-bulk-delete-id]')];
+  let deleting=false, result=null;
+  const message=(text,error=false)=>{messageEl.textContent=text;messageEl.hidden=!text;messageEl.classList.toggle('error',error)};
+  const syncCount=()=>{
+    const activeCount=checks.filter(c=>c.checked).length;
+    countEl.textContent=String(activeCount);
+    if(toggleAll){
+      toggleAll.checked=checks.length>0&&activeCount===checks.length;
+      toggleAll.indeterminate=activeCount>0&&activeCount<checks.length;
+    }
+    if(!deleting){
+      confirmBtn.textContent=activeCount?`Excluir ${activeCount} ${activeCount===1?'jogador':'jogadores'}`:'Nenhum jogador para excluir';
+      confirmBtn.disabled=activeCount===0;
+    }
+  };
+  if(toggleAll){
+    toggleAll.onchange=()=>{checks.forEach(c=>{c.checked=toggleAll.checked});syncCount()};
+  }
+  checks.forEach(c=>{c.onchange=syncCount});
+  syncCount();
+  const cancel=()=>{if(!deleting)dialog.close()};
+  closeBtn.onclick=cancel;
+  cancelBtn.onclick=cancel;
+  dialog.addEventListener('cancel',e=>{if(deleting)e.preventDefault()});
+  dialog.addEventListener('close',()=>{dialog.remove();if(result)onDeleted(result)},{once:true});
+  confirmBtn.onclick=async()=>{
+    if(deleting)return;
+    const activeIds=checks.filter(c=>c.checked).map(c=>c.dataset.bulkDeleteId);
+    if(!activeIds.length){
+      message('Selecione ao menos um jogador para excluir.',true);
+      return;
+    }
+    deleting=true;
+    busy=true;
+    confirmBtn.disabled=true;
+    confirmBtn.textContent='Excluindo…';
+    cancelBtn.disabled=true;
+    closeBtn.disabled=true;
+    checks.forEach(c=>{c.disabled=true});
+    if(toggleAll)toggleAll.disabled=true;
+    message('');
+    try{
+      const {removedIds,blockedIds}=await deleteIdsInDb('jogadores',activeIds);
+      if(removedIds.length)applyLocalDelete('jogadores',removedIds);
+      if(!removedIds.length){
+        const msg=blockedIds.length
+          ?'Nenhum dos jogadores selecionados pôde ser excluído porque possuem vínculos com partidas ou sem permissão de exclusão.'
+          :'Nenhum jogador foi excluído.';
+        message(msg,true);
+        return;
+      }
+      result={deletedIds:removedIds,blockedIds,lockedCount:lockedItems.length};
+      dialog.close();
+    }catch(err){
+      const msg=err.code==='23503'
+        ?'Não foi possível excluir porque um ou mais jogadores possuem vínculos com partidas cadastradas.'
+        :(err.message||'Não foi possível excluir os jogadores selecionados.');
+      message(msg,true);
+    }finally{
+      deleting=false;
+      busy=false;
+      if(!result){
+        cancelBtn.disabled=false;
+        closeBtn.disabled=false;
+        checks.forEach(c=>{c.disabled=false});
+        if(toggleAll)toggleAll.disabled=false;
+        syncCount();
+      }
+    }
+  };
+  dialog.showModal();
+  cancelBtn.focus();
+}
+function remove(t,id){
+  if(busy||document.querySelector('#delete-record-dialog'))return;
+  const item=get(t,id);
+  if(!item||item._pending)return;
+  const info=describeRecordForDelete(t,item);
+  const linkedCount=t==='jogadores'?(getPlayerLinkedGamesMap().get(id)?.size||0):0;
+  const dialog=document.createElement('dialog');
+  dialog.id='delete-record-dialog';
+  dialog.setAttribute('aria-labelledby','delete-record-dialog-title');
+  dialog.innerHTML=`
+    <div class="dialog-header">
+      <div>
+        <h2 id="delete-record-dialog-title">${esc(info.title)}</h2>
+        <p>${linkedCount?'Este jogador não pode ser excluído no momento.':'Tem certeza que deseja excluir este registro? Essa ação não pode ser desfeita.'}</p>
+      </div>
+      <button type="button" class="secondary dialog-close" aria-label="Fechar">×</button>
+    </div>
+    <div class="delete-target">
+      <strong>${esc(info.label)}</strong>
+      ${info.detail?`<span>${esc(info.detail)}</span>`:''}
+    </div>
+    ${linkedCount?`<div class="bulk-delete-warn">Este jogador está vinculado a ${linkedCount} ${linkedCount===1?'partida cadastrada':'partidas cadastradas'} (escalação, gols ou técnico) e não pode ser excluído.</div>`:''}
+    <div class="dialog-message" role="alert" hidden></div>
+    <div class="actions">
+      ${linkedCount?'':`<button type="button" class="danger" data-confirm-delete>Excluir</button>`}
+      <button type="button" class="secondary" data-cancel-delete>${linkedCount?'Fechar':'Cancelar'}</button>
+    </div>
+  `;
+  document.body.append(dialog);
+  const confirmBtn=dialog.querySelector('[data-confirm-delete]');
+  const cancelBtn=dialog.querySelector('[data-cancel-delete]');
+  const closeBtn=dialog.querySelector('.dialog-close');
+  const messageEl=dialog.querySelector('.dialog-message');
+  let deleting=false, deleted=false;
+  const message=(text,error=false)=>{messageEl.textContent=text;messageEl.hidden=!text;messageEl.classList.toggle('error',error)};
+  const cancel=()=>{if(!deleting)dialog.close()};
+  closeBtn.onclick=cancel;
+  cancelBtn.onclick=cancel;
+  dialog.addEventListener('cancel',e=>{if(deleting)e.preventDefault()});
+  dialog.addEventListener('close',()=>{
+    dialog.remove();
+    if(!deleted)return;
+    const wasEditing=edit===id;
+    if(wasEditing){edit=null;image=null}
+    if(page==='cadastros'&&reg==='jogadores'&&t==='jogadores'&&!wasEditing&&activePlayersView?.onPlayersMutated){
+      activePlayersView.onPlayersMutated();
+    }else{
+      render();
+    }
+    notify(t==='jogadores'?`Jogador "${info.label}" excluído.`:'Registro excluído.');
+  },{once:true});
+  if(confirmBtn){
+    confirmBtn.onclick=async()=>{
+      if(deleting)return;
+      deleting=true;
+      busy=true;
+      confirmBtn.disabled=true;
+      confirmBtn.textContent='Excluindo…';
+      cancelBtn.disabled=true;
+      closeBtn.disabled=true;
+      message('');
+      try{
+        const {removedIds,blockedIds}=await deleteIdsInDb(t,[id]);
+        if(!removedIds.length||blockedIds.length){
+          message('Não foi possível excluir este registro. Verifique as permissões no banco de dados.',true);
+          return;
+        }
+        applyLocalDelete(t,[id]);
+        deleted=true;
+        dialog.close();
+      }catch(e){
+        const msg=e.code==='23503'
+          ?'Não foi possível excluir porque existem registros relacionados (ex.: partidas, escalações ou gols).'
+          :('Não foi possível excluir. '+(e.message||'Tente novamente.'));
+        message(msg,true);
+      }finally{
+        deleting=false;
+        busy=false;
+        if(!deleted){
+          confirmBtn.disabled=false;
+          confirmBtn.textContent='Excluir';
+          cancelBtn.disabled=false;
+          closeBtn.disabled=false;
+        }
+      }
+    };
+  }
+  dialog.showModal();
+  cancelBtn.focus();
+}
 function bindActions(p,t){p.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{edit=b.dataset.edit;image=get(t,edit)?.imagem??null;if(t==='jogos')jogosView='form';render();window.scrollTo({top:0,behavior:'smooth'})});p.querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>remove(t,b.dataset.delete))}
-const actions=x=>`<button class="secondary" data-edit="${esc(x.id)}">Editar</button> <button class="secondary" data-delete="${esc(x.id)}">Excluir</button>`;
+const actions=x=>`<button type="button" class="secondary" data-edit="${esc(x.id)}">Editar</button> <button type="button" class="secondary" data-delete="${esc(x.id)}">Excluir</button>`;
 function readCadastroPins(){try{const raw=JSON.parse(localStorage.getItem('pd-cadastro-pins:'+user?.id)||'{}');return {clubes:typeof raw.clubes==='string'?raw.clubes.trim():'',estadios:typeof raw.estadios==='string'?raw.estadios.trim():'',jogadores_clube:typeof raw.jogadores_clube==='string'&&get('clubes',raw.jogadores_clube)?raw.jogadores_clube:'',jogadores_posicao:typeof raw.jogadores_posicao==='string'&&PLAYER_POSITIONS.includes(raw.jogadores_posicao)?raw.jogadores_posicao:''}}catch{return {clubes:'',estadios:'',jogadores_clube:'',jogadores_posicao:''}}}
 function storeCadastroPins(pins){localStorage.setItem('pd-cadastro-pins:'+user?.id,JSON.stringify(pins))}
 function cadastros(){
@@ -2201,7 +2541,7 @@ function cadastros(){
     const bulkBarSlot=document.createElement('div');
     bulkBarSlot.className='bulk-bar';
     bulkBarSlot.setAttribute('role','region');
-    bulkBarSlot.setAttribute('aria-label','Edição em massa de jogadores');
+    bulkBarSlot.setAttribute('aria-label','Ações em massa para jogadores');
     bulkBarSlot.hidden=true;
     content.append(bulkBarSlot);
     const pruneSelectedPlayers=()=>{
@@ -2228,6 +2568,22 @@ function cadastros(){
       }
       notify(msg,Boolean(res.skippedDups.length));
     };
+    const handleBulkDeleted=res=>{
+      selectedPlayerIds.clear();
+      lastSelectedPlayerId=null;
+      const count=res.deletedIds.length;
+      const skippedCount=(res.blockedIds?.length||0)+(res.lockedCount||0);
+      const skipNote=skippedCount?` (${skippedCount} ${skippedCount===1?'mantido por estar vinculado':'mantidos por estarem vinculados'} a partidas)`:'';
+      const msg=`${count} ${count===1?'jogador excluído':'jogadores excluídos'}.${skipNote}`;
+      if(edit&&res.deletedIds.includes(edit)){
+        edit=null;image=null;
+        render();
+      }else{
+        renderNoClubPanel();
+        renderPlayersTable();
+      }
+      notify(msg,Boolean(skippedCount));
+    };
     const renderBulkBar=(visibleSelectableIds=[])=>{
       const totalSelected=selectedPlayerIds.size;
       if(!totalSelected){
@@ -2238,8 +2594,9 @@ function cadastros(){
       const visibleSet=new Set(visibleSelectableIds);
       const hiddenCount=[...selectedPlayerIds].filter(id=>!visibleSet.has(id)).length;
       bulkBarSlot.hidden=false;
-      bulkBarSlot.innerHTML=`<div class="bulk-bar-info"><strong>${totalSelected} ${totalSelected===1?'jogador selecionado':'jogadores selecionados'}</strong>${hiddenCount?`<span class="bulk-bar-sub">(${hiddenCount} fora do filtro atual)</span>`:''}</div><div class="bulk-bar-actions"><button type="button" data-open-bulk-edit>Editar em massa</button><button type="button" class="secondary" data-clear-bulk-selection>Limpar seleção</button></div>`;
+      bulkBarSlot.innerHTML=`<div class="bulk-bar-info"><strong>${totalSelected} ${totalSelected===1?'jogador selecionado':'jogadores selecionados'}</strong>${hiddenCount?`<span class="bulk-bar-sub">(${hiddenCount} fora do filtro atual)</span>`:''}</div><div class="bulk-bar-actions"><button type="button" data-open-bulk-edit>Editar em massa</button><button type="button" class="danger" data-open-bulk-delete>Excluir selecionados</button><button type="button" class="secondary" data-clear-bulk-selection>Limpar seleção</button></div>`;
       bulkBarSlot.querySelector('[data-open-bulk-edit]').onclick=()=>openBulkPlayerEditDialog(selectedPlayerIds,handleBulkSaved);
+      bulkBarSlot.querySelector('[data-open-bulk-delete]').onclick=()=>openBulkPlayerDeleteDialog(selectedPlayerIds,handleBulkDeleted);
       bulkBarSlot.querySelector('[data-clear-bulk-selection]').onclick=()=>{
         selectedPlayerIds.clear();
         lastSelectedPlayerId=null;
@@ -2383,6 +2740,12 @@ function cadastros(){
     };
     activePlayersView={
       refreshTable:scheduleRefreshTable,
+      onPlayersMutated:()=>{
+        if(page==='cadastros'&&reg==='jogadores'&&content.querySelector('#players-table')){
+          renderNoClubPanel();
+          renderPlayersTable();
+        }
+      },
       syncProgress:()=>{if(page==='cadastros'&&reg==='jogadores'&&!edit&&form.isConnected)quickPaste?.syncProgress()},
       loadNextInPlace:(prefix,{auto=false}={})=>{
         if(!form.isConnected)return;

@@ -271,3 +271,21 @@ tbody tr.is-selected td{background:rgba(119,215,176,.1)}
 .stadium-art.inside .line{stroke-width:1.6}
 .stadium-art .goal{fill:none;stroke:#fff;stroke-width:3}
 .stadium-note{font-size:12px;margin:10px 0 0}
+
+button.danger{background:#dc2626;color:#fff;border:1px solid #ef4444}
+:root[data-theme=light] button.danger{background:#b91c1c;border-color:#991b1b}
+#delete-record-dialog{width:min(480px,92vw);max-height:90vh;overflow:auto}
+#bulk-delete-player-dialog{width:min(640px,92vw);max-height:90vh;overflow:auto}
+.delete-target{display:grid;gap:4px;margin:12px 0 6px;padding:12px 14px;border:1px solid var(--line);border-radius:9px;background:var(--surface2)}
+.delete-target strong{font-size:14.5px;color:var(--text)}
+.delete-target span{font-size:12.5px;color:var(--muted)}
+.bulk-delete-warn{margin:12px 0 0;padding:10px 12px;border:1px solid var(--danger);border-radius:8px;background:rgba(243,175,117,.12);color:var(--danger);font-size:12.5px;line-height:1.45}
+:root[data-theme=light] .bulk-delete-warn{background:rgba(156,77,0,.08)}
+.no-club-chip.is-locked{opacity:.68;cursor:not-allowed;border-style:dashed}
+.no-club-chip.is-locked input{cursor:not-allowed}
+.chip-badge{padding:2px 6px;border-radius:999px;background:var(--surface2);border:1px solid var(--line);color:var(--danger);font-size:11px;font-weight:600;white-space:nowrap}
+.toast{position:fixed;right:20px;bottom:20px;z-index:60;display:flex;align-items:center;gap:12px;max-width:min(420px,calc(100vw - 32px));padding:12px 14px;border:1px solid var(--accent);border-radius:10px;background:var(--surface);color:var(--accent);font-size:13px;font-weight:550;box-shadow:0 12px 32px #00000045}
+.toast.error{border-color:var(--danger);color:var(--danger)}
+.toast-text{min-width:0;overflow-wrap:anywhere}
+.toast-close{flex:none;background:transparent;color:var(--muted);padding:2px 6px;font-size:16px;line-height:1.1;border:0}
+.toast-close:hover{color:var(--text);filter:none}
