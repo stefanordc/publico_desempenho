@@ -34,22 +34,52 @@ function sharesMeaningfulToken(a,b){
 function parsePlayerPhotosPaste(raw){
   const lines=splitPlayerPasteLines(raw);
   const entries=[];
-  for(const line of lines){
-    const parts=line.includes('\t')
+  const extractUrl=s=>{
+    const m=String(s??'').match(/https?:\/\/[^\s<>"'|)\]]+/i);
+    return m?m[0].replace(/[.,;]+$/,''):'';
+  };
+  for(const rawLine of lines){
+    const line=rawLine.replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\u00a0/g,' ').trim();
+    if(!line)continue;
+    let parts=line.includes('\t')
       ? line.split('\t').map(s=>s.trim()).filter(Boolean)
-      : line.trim().split(/\s{2,}/).map(s=>s.trim()).filter(Boolean);
-    const urlIdx=parts.findIndex(p=>/^https?:\/\/\S+$/i.test(p));
-    if(urlIdx===-1)continue;
-    const url=parts[urlIdx];
-    const before=parts.slice(0,urlIdx);
+      : line.includes('|')
+        ? line.split('|').map(s=>s.trim()).filter(Boolean)
+        : line.split(/\s{2,}/).map(s=>s.trim()).filter(Boolean);
+    let urlIdx=parts.findIndex(p=>Boolean(extractUrl(p)));
+    let url=urlIdx!==-1?extractUrl(parts[urlIdx]):'';
+    let otherParts=[];
+    if(urlIdx!==-1){
+      const leftover=parts[urlIdx].replace(url,'').replace(/[<>[\]()]/g,' ').trim();
+      otherParts=[...parts.slice(0,urlIdx),...(leftover?[leftover]:[]),...parts.slice(urlIdx+1)];
+    }else{
+      url=extractUrl(line);
+      if(!url)continue;
+      const beforeUrl=line.slice(0,line.indexOf(url)).trim();
+      const afterUrl=line.slice(line.indexOf(url)+url.length).trim();
+      otherParts=[beforeUrl,afterUrl].filter(Boolean);
+    }
     let camisa='';
     const nameParts=[];
-    for(const tok of before){
+    for(const tok of otherParts){
       const parsedShirt=parsePasteShirtNumber(tok);
       if(!camisa&&parsedShirt)camisa=parsedShirt;
       else nameParts.push(tok);
     }
-    const nome=nameParts.join(' ').trim();
+    let nome=nameParts.join(' ').replace(/\s+/g,' ').trim();
+    if(!camisa&&nome){
+      const lead=nome.match(/^#?(\d{1,3})\s+(.+)$/);
+      if(lead&&parsePasteShirtNumber(lead[1])){
+        camisa=parsePasteShirtNumber(lead[1]);
+        nome=lead[2].trim();
+      }else{
+        const trail=nome.match(/^(.+?)\s+#?(\d{1,3})$/);
+        if(trail&&parsePasteShirtNumber(trail[2])){
+          camisa=parsePasteShirtNumber(trail[2]);
+          nome=trail[1].trim();
+        }
+      }
+    }
     const key=normalizePlayerKey(nome);
     if(!key&&!camisa)continue;
     entries.push({nome,camisa,url,key});
@@ -118,32 +148,82 @@ function linkPhotosToQueue(q,entries){
     const sameShirt=entries.filter(e=>!used.has(e)&&e.camisa===numero_camisa&&(sharesMeaningfulToken(e.key,pk)||sharesMeaningfulToken(e.key,fk)));
     if(sameShirt.length===1){assign(item,sameShirt[0]);matched++}
   }
+  // Pass 4: correspondência única por sequência de tokens mesmo se a camisa divergir (ex.: mudança de numeração)
+  for(const item of q.items){
+    if(item.photoUrl)continue;
+    const {nome_popular,nome_completo,numero_camisa}=item.parsed.values;
+    const pk=normalizePlayerKey(nome_popular);
+    const fk=normalizePlayerKey(nome_completo);
+    let found=null;
+    if(pk.length>=3){
+      found=pickOne(entries.filter(e=>hasTokenSequence(e.key,pk)||(e.key.length>=3&&hasTokenSequence(pk,e.key))),numero_camisa);
+    }
+    if(!found&&fk){
+      found=pickOne(entries.filter(e=>e.key.length>=3&&(hasTokenSequence(fk,e.key)||hasTokenSequence(e.key,fk))),numero_camisa);
+    }
+    if(found){assign(item,found);matched++}
+  }
+  // Pass 5: sobrenome/palavra distinta (>= 4 letras) em comum quando única entre os restantes
+  const sharesDistinctToken=(a,b)=>{
+    if(!a||!b)return false;
+    const setA=new Set(a.split(' ').filter(t=>t.length>=4));
+    return b.split(' ').some(t=>t.length>=4&&setA.has(t));
+  };
+  for(const item of q.items){
+    if(item.photoUrl)continue;
+    const {nome_popular,nome_completo}=item.parsed.values;
+    const pk=normalizePlayerKey(nome_popular);
+    const fk=normalizePlayerKey(nome_completo);
+    const cands=entries.filter(e=>!used.has(e)&&(sharesDistinctToken(e.key,pk)||sharesDistinctToken(e.key,fk)));
+    if(cands.length===1){
+      const entry=cands[0];
+      const otherClaims=q.items.some(other=>other!==item&&!other.photoUrl&&(sharesDistinctToken(entry.key,normalizePlayerKey(other.parsed.values.nome_popular))||sharesDistinctToken(entry.key,normalizePlayerKey(other.parsed.values.nome_completo))));
+      if(!otherClaims){assign(item,entry);matched++}
+    }
+  }
   return matched;
 }
 async function imageBlobToWebp(blob){
-  const bitmap=await createImageBitmap(blob);
-  const canvas=document.createElement('canvas');
-  const scale=Math.min(1,720/Math.max(bitmap.width,bitmap.height));
-  canvas.width=Math.max(1,Math.round(bitmap.width*scale));
-  canvas.height=Math.max(1,Math.round(bitmap.height*scale));
-  canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);
-  bitmap.close();
-  return canvas.toDataURL('image/webp',.8);
+  const drawToWebp=(src,w,h)=>{
+    const canvas=document.createElement('canvas');
+    const scale=Math.min(1,720/Math.max(w,h));
+    canvas.width=Math.max(1,Math.round(w*scale));
+    canvas.height=Math.max(1,Math.round(h*scale));
+    canvas.getContext('2d').drawImage(src,0,0,canvas.width,canvas.height);
+    return canvas.toDataURL('image/webp',.8);
+  };
+  try{
+    const bitmap=await createImageBitmap(blob);
+    try{return drawToWebp(bitmap,bitmap.width,bitmap.height)}
+    finally{bitmap.close()}
+  }catch{
+    const objUrl=URL.createObjectURL(blob);
+    try{
+      const im=await new Promise((resolve,reject)=>{
+        const imgEl=new Image();
+        imgEl.onload=()=>resolve(imgEl);
+        imgEl.onerror=()=>reject(new Error('Falha ao decodificar imagem'));
+        imgEl.src=objUrl;
+      });
+      return drawToWebp(im,im.naturalWidth||im.width,im.naturalHeight||im.height);
+    }finally{URL.revokeObjectURL(objUrl)}
+  }
 }
 function verifyImageUrlLoads(url){
   return new Promise(resolve=>{
     const im=new Image();
     im.referrerPolicy='no-referrer';
-    const timer=setTimeout(()=>{im.onload=im.onerror=null;resolve(false)},8000);
+    const timer=setTimeout(()=>{im.onload=im.onerror=null;resolve(false)},15000);
     im.onload=()=>{clearTimeout(timer);resolve(im.naturalWidth>0)};
     im.onerror=()=>{clearTimeout(timer);resolve(false)};
     im.src=url;
   });
 }
 async function fetchPhotoAsImage(url){
-  if(!url||!/^https?:\/\/\S+$/i.test(url))return null;
+  const cleanUrl=String(url??'').trim();
+  if(!cleanUrl||!/^https?:\/\/\S+$/i.test(cleanUrl))return null;
   try{
-    const res=await fetch(url,{mode:'cors'});
+    const res=await fetch(cleanUrl,{mode:'cors',referrerPolicy:'no-referrer'});
     if(res.ok){
       const blob=await res.blob();
       if(blob.type.startsWith('image/')||blob.size>0)return await imageBlobToWebp(blob);
@@ -151,7 +231,7 @@ async function fetchPhotoAsImage(url){
   }catch{}
   if(location.protocol!=='file:'){
     try{
-      const res=await fetch(`/api/image-proxy?url=${encodeURIComponent(url)}`);
+      const res=await fetch(`/api/image-proxy?url=${encodeURIComponent(cleanUrl)}`);
       const ctype=(res.headers.get('content-type')||'').toLowerCase();
       if(res.ok&&ctype.startsWith('image/')){
         const blob=await res.blob();
@@ -160,7 +240,7 @@ async function fetchPhotoAsImage(url){
     }catch{}
   }
   try{
-    if(await verifyImageUrlLoads(url))return url;
+    if(await verifyImageUrlLoads(cleanUrl))return cleanUrl;
   }catch{}
   return null;
 }
@@ -1523,12 +1603,29 @@ function bindPaste(root, state={get:()=>image,set:v=>{image=v}}, message=notify,
   el.onpaste=async e=>{
     e.preventDefault();
     const file=[...e.clipboardData.items].find(i=>i.type.startsWith('image/'))?.getAsFile();
-    if(!file){message('Copie uma imagem antes de colar.',true);return}
+    if(file){
+      const current=++generation;
+      loading=false;failedUrl=null;retryFn=null;
+      onManualChange();
+      try{const webp=await imageBlobToWebp(file);if(current!==generation||!el.isConnected)return;state.set(webp);draw();message('Imagem pronta para salvar.');root.querySelector('button[type="submit"]')?.focus()}
+      catch(err){if(current===generation)message('Não foi possível ler a imagem.',true)}
+      return;
+    }
+    const pastedText=e.clipboardData?.getData('text/plain')?.trim()||'';
+    const urlMatch=pastedText.match(/^https?:\/\/\S+$/i);
+    if(!urlMatch){message('Copie uma imagem ou URL de imagem antes de colar.',true);return}
     const current=++generation;
-    loading=false;failedUrl=null;retryFn=null;
+    loading=true;failedUrl=null;retryFn=null;
     onManualChange();
-    try{const webp=await imageBlobToWebp(file);if(current!==generation||!el.isConnected)return;state.set(webp);draw();message('Imagem pronta para salvar.');root.querySelector('button[type="submit"]')?.focus()}
-    catch(e){if(current===generation)message('Não foi possível ler a imagem.',true)}
+    draw();
+    const loaded=await fetchPhotoAsImage(urlMatch[0]);
+    if(current!==generation||!el.isConnected)return;
+    loading=false;
+    if(loaded){
+      state.set(loaded);draw();message('Imagem carregada e pronta para salvar.');root.querySelector('button[type="submit"]')?.focus();
+    }else{
+      draw();message('Não foi possível carregar a imagem dessa URL.',true);
+    }
   };
   const clear=(manual=true)=>{generation++;loading=false;failedUrl=null;retryFn=null;state.set(null);if(manual)onManualChange();draw()};
   const set=(val)=>{generation++;loading=false;failedUrl=null;retryFn=null;state.set(val||null);draw()};
