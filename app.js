@@ -839,7 +839,7 @@ function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedP
   photosInput?.addEventListener('keydown',onKey);
   return {loadCurrentQueueItem,syncProgress,cancelAutoPhoto};
 }
-let data=Object.fromEntries(tables.map(t=>[t,[]])), page='home', reg='campeonatos', audience='clubes', perf='geral', edit=null, image=null, user=null, filter={camp:'',year:'',club:'',metric:'media'}, busy=false, schemaPending=false, jogosView='list';
+let data=Object.fromEntries(tables.map(t=>[t,[]])), page='home', reg='campeonatos', audience='clubes', perf='geral', edit=null, image=null, user=null, filter={camp:'',year:'',club:'',metric:'media',lineup:'with'}, busy=false, schemaPending=false, jogosView='list';
 let pendingBgSaves=0, optimisticSeq=0, bgSaveErrors=[], activePlayersView=null, pendingFormRestore=null, pendingGameRestore=null;
 const BG_SAVE_CONCURRENCY=4;
 let activeBgSaves=0, bgSaveQueue=[];
@@ -1336,7 +1336,7 @@ window.addEventListener('popstate',()=>{
   render();
   syncingPopstate=false;
 });
-function navigate(p){gamePage=1;clubPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};perfSort={key:'p',dir:'desc'};clubStatsId='';clubList={camp:'',season:'current'};clubCardPage=1;page=p;edit=null;image=null;filter={camp:'',year:'',club:'',metric:'media'};notify(schemaPending?'Execute o arquivo migration_jogadores_escalacoes.sql no SQL Editor do Supabase para habilitar jogadores, escalações e posições.':'',schemaPending);render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
+function navigate(p){gamePage=1;clubPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};perfSort={key:'p',dir:'desc'};clubStatsId='';clubList={camp:'',season:'current'};clubCardPage=1;page=p;edit=null;image=null;filter={camp:'',year:'',club:'',metric:'media',lineup:'with'};notify(schemaPending?'Execute o arquivo migration_jogadores_escalacoes.sql no SQL Editor do Supabase para habilitar jogadores, escalações e posições.':'',schemaPending);render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
 function render({replaceUrl=false}={}){activePlayersView=null;syncUrl(replaceUrl);renderPositionConflicts();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#heading').textContent=names[page][0];$('#subtitle').textContent=names[page][1];document.title=`${names[page][0]} · Público & Desempenho`;({home, cadastros, jogos, clubes, analise, desempenho}[page])()}
 function tabs(items,value,fn){const div=document.createElement('div');div.className='tabs';items.forEach(([id,label])=>{const b=document.createElement('button');b.textContent=label;b.classList.toggle('active',id===value);b.onclick=()=>fn(id);div.append(b)});content.append(div)}
 function panel(html){const el=document.createElement('div');el.className='panel';el.innerHTML=html;content.append(el);return el}
@@ -3007,15 +3007,36 @@ function roundOptions(games){
   const rank=key=>/^\d+$/.test(key)?[2,Number(key)]:ROUND_PHASE_ORDER.includes(key)?[0,ROUND_PHASE_ORDER.indexOf(key)]:[1,0];
   return [...found].map(([key,label])=>({key,label})).sort((a,b)=>{const x=rank(a.key),y=rank(b.key);return x[0]-y[0]||x[1]-y[1]||a.label.localeCompare(b.label,'pt-BR',{numeric:true})});
 }
-function filtered(){return data.jogos.filter(j=>(page!=='jogos'||!filter.round||roundKey(j.rodada)===filter.round)&&(!filter.camp||j.campeonato_id===filter.camp)&&(!filter.year||j.data.startsWith(filter.year))&&(!filter.club||j.casa_id===filter.club||j.fora_id===filter.club))}
-function filters({round=false,club=false,metric=false,metricOptions=metricNames,campRequired=false,campValue=filter.camp,yearsList=null,onCampChange=null,onClear=null}={}){
+function gamesWithLineupSet(){
+  const counts=new Map();
+  for(const r of data.jogo_jogadores){
+    if(r.tipo!=='titular')continue;
+    let c=counts.get(r.jogo_id);
+    if(!c){c={casa:0,fora:0};counts.set(r.jogo_id,c)}
+    if(r.lado==='casa')c.casa++;
+    else if(r.lado==='fora')c.fora++;
+  }
+  const filled=new Set();
+  for(const [id,c] of counts){
+    if(c.casa>=11&&c.fora>=11)filled.add(id);
+  }
+  return filled;
+}
+function filtered(){
+  const lineupMode=filter.lineup||'with';
+  const filled=page==='jogos'&&lineupMode!=='all'?gamesWithLineupSet():null;
+  return data.jogos.filter(j=>(page!=='jogos'||!filter.round||roundKey(j.rodada)===filter.round)&&(page!=='jogos'||!filled||(lineupMode==='with'?filled.has(j.id):!filled.has(j.id)))&&(!filter.camp||j.campeonato_id===filter.camp)&&(!filter.year||j.data.startsWith(filter.year))&&(!filter.club||j.casa_id===filter.club||j.fora_id===filter.club));
+}
+function filters({round=false,club=false,lineup=false,metric=false,metricOptions=metricNames,campRequired=false,campValue=filter.camp,yearsList=null,onCampChange=null,onClear=null}={}){
   const div=document.createElement('div');div.className='filters';
   const campItems=options('campeonatos');
   const years=yearsList??[...new Set(data.jogos.map(j=>j.data.slice(0,4)))].sort().reverse();
   const clubOptions=matchClubOptions(campValue);
-  const rounds=round?roundOptions(data.jogos.filter(j=>(!filter.camp||j.campeonato_id===filter.camp)&&(!filter.year||j.data.startsWith(filter.year)))):[];
+  const lineupMode=filter.lineup||'with';
+  const filledForRounds=lineup&&lineupMode!=='all'?gamesWithLineupSet():null;
+  const rounds=round?roundOptions(data.jogos.filter(j=>(!filter.camp||j.campeonato_id===filter.camp)&&(!filter.year||j.data.startsWith(filter.year))&&(!filledForRounds||(lineupMode==='with'?filledForRounds.has(j.id):!filledForRounds.has(j.id))))):[];
   if(round&&filter.round&&!rounds.some(r=>r.key===filter.round))filter.round='';
-  div.innerHTML=combo('Campeonato','camp',campItems,campValue,!campRequired)+`<label>Ano<select id="year"><option value="">Todos</option>${years.map(y=>`<option ${filter.year===y?'selected':''}>${y}</option>`).join('')}</select></label>`+(round?`<label>Rodada<select id="round"><option value="">Todas</option>${rounds.map(r=>`<option value="${esc(r.key)}" ${filter.round===r.key?'selected':''}>${esc(r.label)}</option>`).join('')}</select></label>`:'')+(club?combo('Clube','club',clubOptions,filter.club,true):'')+(metric?`<label>Indicador do gráfico<select id="metric">${Object.entries(metricOptions).map(([k,v])=>`<option value="${k}" ${filter.metric===k?'selected':''}>${v}</option>`).join('')}</select></label>`:'')+'<button class="secondary" type="button" id="clearfilters">Limpar filtros</button>';
+  div.innerHTML=combo('Campeonato','camp',campItems,campValue,!campRequired)+`<label>Ano<select id="year"><option value="">Todos</option>${years.map(y=>`<option ${filter.year===y?'selected':''}>${y}</option>`).join('')}</select></label>`+(round?`<label>Rodada<select id="round"><option value="">Todas</option>${rounds.map(r=>`<option value="${esc(r.key)}" ${filter.round===r.key?'selected':''}>${esc(r.label)}</option>`).join('')}</select></label>`:'')+(club?combo('Clube','club',clubOptions,filter.club,true):'')+(lineup?`<label>Escalação<select id="lineup"><option value="with" ${lineupMode==='with'?'selected':''}>Com escalação</option><option value="without" ${lineupMode==='without'?'selected':''}>Sem escalação</option><option value="all" ${lineupMode==='all'?'selected':''}>Todos</option></select></label>`:'')+(metric?`<label>Indicador do gráfico<select id="metric">${Object.entries(metricOptions).map(([k,v])=>`<option value="${k}" ${filter.metric===k?'selected':''}>${v}</option>`).join('')}</select></label>`:'')+'<button class="secondary" type="button" id="clearfilters">Limpar filtros</button>';
   content.append(div);
   const campCombo=bindCombo(div,'camp',campItems,v=>{
     if(onCampChange){onCampChange(v);return}
@@ -3024,8 +3045,9 @@ function filters({round=false,club=false,metric=false,metricOptions=metricNames,
   if(club)bindCombo(div,'club',clubOptions,v=>{filter.club=v;gamePage=1;clubPage=1;render()},true);
   div.querySelector('#year').onchange=e=>{filter.year=e.target.value;gamePage=1;clubPage=1;render()};
   if(round)div.querySelector('#round').onchange=e=>{filter.round=e.target.value;gamePage=1;render()};
+  if(lineup)div.querySelector('#lineup').onchange=e=>{filter.lineup=e.target.value;gamePage=1;render()};
   if(metric)div.querySelector('#metric').onchange=e=>{filter.metric=e.target.value;render()};
-  div.querySelector('#clearfilters').onclick=()=>{if(onClear){onClear();return}filter={camp:'',year:'',club:'',metric:'media'};gamePage=1;clubPage=1;render()};
+  div.querySelector('#clearfilters').onclick=()=>{if(onClear){onClear();return}filter={camp:'',year:'',club:'',metric:'media',lineup:'with'};gamePage=1;clubPage=1;render()};
 }
 function readPins(){try{const raw=JSON.parse(localStorage.getItem('pd-game-pins:'+user?.id)||'{}');return {campeonato_id:typeof raw.campeonato_id==='string'&&get('campeonatos',raw.campeonato_id)?raw.campeonato_id:'',rodada:typeof raw.rodada==='string'?raw.rodada.trim():'',data:typeof raw.data==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(raw.data)?raw.data:''}}catch{return {campeonato_id:'',rodada:'',data:''}}}
 function storePins(pins){localStorage.setItem('pd-game-pins:'+user?.id,JSON.stringify(pins))}
@@ -3237,7 +3259,7 @@ function jogos(){
   toolbar.innerHTML='<h2>Partidas cadastradas</h2><button type="button" id="new-game-btn">Inserir jogo</button>';
   toolbar.querySelector('#new-game-btn').onclick=()=>{edit=null;jogosView='form';notify('');render();window.scrollTo({top:0,behavior:'smooth'})};
   content.append(toolbar);
-  filters({club:true,round:true});
+  filters({club:true,round:true,lineup:true});
   const js=filtered();
   const total=js.length;
   const homeGoals=js.reduce((s,j)=>s+(Number(j.gols_casa)||0),0);
