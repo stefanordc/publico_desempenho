@@ -1031,6 +1031,171 @@ function notify(m,error=false){
   const rect=el.getBoundingClientRect();
   if(rect.bottom<20||rect.top>window.innerHeight)showToast(m,error);
 }
+function editGameHref(gameId){return `/jogos/editar/${encodeURIComponent(gameId)}`}
+function openGameEdit(gameId,focusField=''){
+  const g=get('jogos',gameId);
+  if(!g||g._pending)return;
+  page='jogos';
+  jogosView='form';
+  edit=gameId;
+  image=null;
+  notify('');
+  render();
+  if(focusField){
+    const target=content.querySelector(`form input[name="${focusField}"]`);
+    if(target){target.focus();target.select?.();target.scrollIntoView?.({block:'center',behavior:'smooth'});return}
+  }
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+function bindConflictEditLinks(root){
+  if(!root)return;
+  root.querySelectorAll('a[data-edit-game]').forEach(a=>{
+    a.onclick=e=>{
+      if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button!==0)return;
+      e.preventDefault();
+      openGameEdit(a.dataset.editGame,a.dataset.focusPos||'');
+    };
+  });
+}
+function notifyWithLinks(m,links=[],error=false){
+  let el=$('#notice');
+  if(!m){notify('',false);return}
+  const uniqueLinks=[];
+  const seen=new Set();
+  for(const item of links){
+    if(!item?.gameId||seen.has(item.gameId))continue;
+    seen.add(item.gameId);
+    uniqueLinks.push(item);
+  }
+  el.hidden=false;
+  el.classList.toggle('error',error);
+  const linksHtml=uniqueLinks.length
+    ?`<div class="notice-links">${uniqueLinks.map(item=>`<a class="conflict-edit-link" href="${editGameHref(item.gameId)}" data-edit-game="${esc(item.gameId)}" data-focus-pos="${esc(item.focusField||'')}">${esc(item.label)}</a>`).join('')}</div>`
+    :'';
+  el.innerHTML=`<div>${esc(m)}</div>${linksHtml}`;
+  bindConflictEditLinks(el);
+  const rect=el.getBoundingClientRect();
+  if(rect.bottom<20||rect.top>window.innerHeight)showToast(m,error);
+}
+function positionRoundKey(rodada){
+  const raw=String(rodada??'').trim();
+  const m=raw.match(/^(?:rodada\s*)?0*(\d+)[ªº°]?$/i);
+  if(m)return String(Number(m[1]));
+  return roundKey(raw);
+}
+function parseValidPosition(val){
+  if(val===null||val===undefined||val==='')return null;
+  const n=Number(val);
+  return Number.isInteger(n)&&n>=1?n:null;
+}
+function gamePositionScope(campId,gameDate,rodada){
+  if(!campId||!gameDate||!/^\d{4}-\d{2}/.test(String(gameDate)))return null;
+  const rKey=positionRoundKey(rodada);
+  if(!rKey)return null;
+  const season=seasonOf(String(gameDate),get('campeonatos',campId)?.pais);
+  return {campId,season,rKey,key:`${campId}|${season}|${rKey}`};
+}
+function findPositionConflictsForGame({campeonato_id,data:gameDate,rodada,casa_id,fora_id,posicao_casa,posicao_fora,editId=null},games=data.jogos){
+  const posCasa=parseValidPosition(posicao_casa);
+  const posFora=parseValidPosition(posicao_fora);
+  const sameGame=posCasa!==null&&posFora!==null&&posCasa===posFora;
+  const scope=gamePositionScope(campeonato_id,gameDate,rodada);
+  const entries=[];
+  if(scope&&(posCasa!==null||posFora!==null)){
+    for(const j of games){
+      if(j.id===editId)continue;
+      const otherScope=gamePositionScope(j.campeonato_id,j.data,j.rodada);
+      if(!otherScope||otherScope.key!==scope.key)continue;
+      const otherCasa=parseValidPosition(j.posicao_casa);
+      const otherFora=parseValidPosition(j.posicao_fora);
+      const sides=[['casa',posCasa,casa_id],['fora',posFora,fora_id]];
+      const otherSides=[['casa',otherCasa,j.casa_id],['fora',otherFora,j.fora_id]];
+      for(const [side,pos,clubId] of sides){
+        if(pos===null)continue;
+        for(const [otherSide,otherPos,otherClubId] of otherSides){
+          if(otherPos===pos){
+            entries.push({side,pos,clubId,otherGame:j,otherSide,otherClubId,season:scope.season,round:String(rodada??'').trim()});
+          }
+        }
+      }
+    }
+  }
+  return {sameGame,posCasa,posFora,season:scope?.season||'',roundKey:scope?.rKey||'',entries};
+}
+function findAllPositionConflicts(games=data.jogos){
+  const buckets=new Map();
+  for(const j of games){
+    const scope=gamePositionScope(j.campeonato_id,j.data,j.rodada);
+    if(!scope)continue;
+    const roundLabel=String(j.rodada??'').trim();
+    const pairs=[
+      ['casa',parseValidPosition(j.posicao_casa),j.casa_id],
+      ['fora',parseValidPosition(j.posicao_fora),j.fora_id]
+    ];
+    for(const [side,pos,clubId] of pairs){
+      if(pos===null)continue;
+      const bucketKey=`${scope.key}|${pos}`;
+      let bucket=buckets.get(bucketKey);
+      if(!bucket){
+        bucket={
+          campId:scope.campId,
+          campName:name('campeonatos',scope.campId),
+          season:scope.season,
+          roundKey:scope.rKey,
+          roundLabel,
+          pos,
+          entries:[]
+        };
+        buckets.set(bucketKey,bucket);
+      }
+      bucket.entries.push({game:j,side,clubId,clubName:name('clubes',clubId)});
+    }
+  }
+  return [...buckets.values()]
+    .filter(b=>b.entries.length>1)
+    .sort((a,b)=>a.campName.localeCompare(b.campName,'pt-BR')
+      ||b.season.localeCompare(a.season,'pt-BR')
+      ||a.roundKey.localeCompare(b.roundKey,'pt-BR',{numeric:true})
+      ||a.pos-b.pos);
+}
+let positionConflictsCollapsed=false;
+function renderPositionConflicts(){
+  const el=$('#position-conflicts');
+  if(!el)return;
+  const conflicts=findAllPositionConflicts(data.jogos||[]);
+  if(!conflicts.length){
+    el.hidden=true;
+    el.innerHTML='';
+    return;
+  }
+  el.hidden=false;
+  const countLabel=`${conflicts.length} ${conflicts.length===1?'conflito encontrado':'conflitos encontrados'}`;
+  const listHtml=positionConflictsCollapsed?'':`<div class="position-conflicts-list">${conflicts.map(c=>{
+    const byGame=new Map();
+    for(const entry of c.entries){
+      let rec=byGame.get(entry.game.id);
+      if(!rec){rec={game:entry.game,clubs:[],focusField:entry.side==='casa'?'posicao_casa':'posicao_fora'};byGame.set(entry.game.id,rec)}
+      rec.clubs.push(entry.clubName);
+    }
+    const linksHtml=[...byGame.values()].map(rec=>{
+      const g=rec.game;
+      const matchLabel=`${name('clubes',g.casa_id)} x ${name('clubes',g.fora_id)} (${date(g.data)})`;
+      const clubsLabel=rec.clubs.join(' e ');
+      if(g._pending){
+        return `<span class="conflict-edit-link">Salvando… ${esc(matchLabel)} — ${esc(clubsLabel)}</span>`;
+      }
+      const isCurrent=page==='jogos'&&edit===g.id;
+      return `<a class="conflict-edit-link${isCurrent?' is-current':''}" href="${editGameHref(g.id)}" data-edit-game="${esc(g.id)}" data-focus-pos="${esc(rec.focusField)}">Editar: ${esc(matchLabel)} — ${esc(clubsLabel)}${isCurrent?' (editando)':''}</a>`;
+    }).join('');
+    return `<div class="position-conflict-item"><div class="position-conflict-meta">${esc(c.campName)} · ${esc(c.season)} · Rodada ${esc(c.roundLabel)} · <em>${c.pos}º lugar duplicado</em></div><div class="position-conflict-links">${linksHtml}</div></div>`;
+  }).join('')}</div>`;
+  el.innerHTML=`<div class="position-conflicts-head"><div class="position-conflicts-title"><strong>Posições duplicadas na tabela (${countLabel})</strong><span>Na mesma rodada, temporada e campeonato não podem existir dois clubes na mesma posição. Clique no link para editar os jogos:</span></div><button type="button" class="secondary position-conflicts-toggle" data-toggle-pos-conflicts>${positionConflictsCollapsed?`Mostrar conflitos (${conflicts.length})`:'Ocultar lista'}</button></div>${listHtml}`;
+  el.querySelector('[data-toggle-pos-conflicts]').onclick=()=>{
+    positionConflictsCollapsed=!positionConflictsCollapsed;
+    renderPositionConflicts();
+  };
+  bindConflictEditLinks(el);
+}
 function theme(v){document.documentElement.dataset.theme=v;localStorage.setItem('pd-theme',v);$('#theme').value=v}theme(localStorage.getItem('pd-theme')==='light'?'light':'dark');$('#theme').onchange=e=>theme(e.target.value);
 function setSidebarPinned(pinned){
   document.documentElement.dataset.sidebar=pinned?'pinned':'auto';
@@ -1084,6 +1249,7 @@ async function load(){
     data.jogo_gols=[...data.jogo_gols.filter(r=>!pendingGameIds.has(r.jogo_id)),...pendingGoals];
   }
   updateConnectionStatus();
+  renderPositionConflicts();
 }
 async function start(){
   $('#app').hidden=false;
@@ -1171,7 +1337,7 @@ window.addEventListener('popstate',()=>{
   syncingPopstate=false;
 });
 function navigate(p){gamePage=1;clubPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};perfSort={key:'p',dir:'desc'};clubStatsId='';clubList={camp:'',season:'current'};clubCardPage=1;page=p;edit=null;image=null;filter={camp:'',year:'',club:'',metric:'media'};notify(schemaPending?'Execute o arquivo migration_jogadores_escalacoes.sql no SQL Editor do Supabase para habilitar jogadores, escalações e posições.':'',schemaPending);render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
-function render({replaceUrl=false}={}){activePlayersView=null;syncUrl(replaceUrl);document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#heading').textContent=names[page][0];$('#subtitle').textContent=names[page][1];document.title=`${names[page][0]} · Público & Desempenho`;({home, cadastros, jogos, clubes, analise, desempenho}[page])()}
+function render({replaceUrl=false}={}){activePlayersView=null;syncUrl(replaceUrl);renderPositionConflicts();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#heading').textContent=names[page][0];$('#subtitle').textContent=names[page][1];document.title=`${names[page][0]} · Público & Desempenho`;({home, cadastros, jogos, clubes, analise, desempenho}[page])()}
 function tabs(items,value,fn){const div=document.createElement('div');div.className='tabs';items.forEach(([id,label])=>{const b=document.createElement('button');b.textContent=label;b.classList.toggle('active',id===value);b.onclick=()=>fn(id);div.append(b)});content.append(div)}
 function panel(html){const el=document.createElement('div');el.className='panel';el.innerHTML=html;content.append(el);return el}
 function metrics(items){const el=document.createElement('div');el.className='metrics';el.innerHTML=items.map(([label,value,extra])=>{const tip=extra?.title?` title="${esc(extra.title)}"`:'';const sub=extra?.sub?`<small${tip}>${esc(extra.sub)}</small>`:'';return `<div class="metric"${tip}><span>${esc(label)}</span><strong>${esc(value)}</strong>${sub}</div>`}).join('');content.append(el)}
@@ -1183,11 +1349,11 @@ function normalizeText(s){return String(s??'').normalize('NFD').replace(/[\u0300
 function bindCombo(root,key,items,onChange=()=>{},optional=false,behavior={}){
   const wrap=root.querySelector(`[data-key="${key}"]`),input=wrap.querySelector('input[type=text]'),hidden=wrap.querySelector('input[type=hidden]'),list=wrap.querySelector('.combo-options');
   const available=()=>typeof items==='function'?items():items;
-  let matches=[],active=-1;
+  let matches=[],active=-1,navigated=false;
   list.id='combo-list-'+key;list.setAttribute('role','listbox');input.setAttribute('role','combobox');input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-controls',list.id);input.setAttribute('aria-expanded','false');
-  function close(){list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant')}
+  function close(){list.hidden=true;navigated=false;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant')}
   function highlight(index,scroll=false){active=index;Array.from(list.querySelectorAll('[role="option"]')).forEach((b,i)=>{b.classList.toggle('combo-active',i===active);b.setAttribute('aria-selected',String(i===active));if(i===active){input.setAttribute('aria-activedescendant',b.id);if(scroll)b.scrollIntoView({block:'nearest'})}});if(active<0)input.removeAttribute('aria-activedescendant')}
-  function show(){if(input.readOnly)return;list.replaceChildren();const q=hidden.value?'':normalizeText(input.value);matches=available().filter(x=>normalizeText(x.search||x.label).includes(q));if(optional&&behavior.includeAll!==false&&!q)matches=[{id:'',label:'',display:behavior.allLabel||'Todos'},...matches];
+  function show(){if(input.readOnly)return;navigated=false;list.replaceChildren();const q=hidden.value?'':normalizeText(input.value);matches=available().filter(x=>normalizeText(x.search||x.label).includes(q));if(optional&&behavior.includeAll!==false&&!q)matches=[{id:'',label:'',display:behavior.allLabel||'Todos'},...matches];
     matches.forEach((x,i)=>{let b=document.createElement('button');b.type='button';b.tabIndex=-1;b.id=list.id+'-'+i;b.setAttribute('role','option');if(x.optionHtml)b.innerHTML=x.optionHtml;else b.textContent=x.display||x.label;b.onmousedown=e=>e.preventDefault();b.onmouseenter=()=>highlight(i);b.onclick=()=>{if(choose(x))behavior.advance?.({justSelected:true,trigger:'click'})};list.append(b)});
     if(!matches.length)list.textContent=typeof behavior.emptyText==='function'?behavior.emptyText():(behavior.emptyText||'Nenhum resultado');list.hidden=false;input.setAttribute('aria-expanded','true');const selected=matches.findIndex(x=>x.id===hidden.value&&Boolean(hidden.value));highlight(selected>=0?selected:matches.length?0:-1);
   }
@@ -1197,10 +1363,12 @@ function bindCombo(root,key,items,onChange=()=>{},optional=false,behavior={}){
   input.onfocus=show;input.onclick=()=>{if(list.hidden)show()};
   input.oninput=()=>{const previous=hidden.value;hidden.value='';input.setCustomValidity(input.value?'Selecione uma opção da lista.':'');if(previous)behavior.onClear?.();show();if(!input.value&&optional)onChange('')};
   input.onblur=()=>{if((!optional||behavior.autoSelectOnBlur)&&!list.hidden&&!hidden.value&&input.value.trim()&&active>=0)choose(matches[active]);else{if(!optional&&!hidden.value&&behavior.restoreOnEmpty)behavior.restoreOnEmpty();close()}};
-  input.onkeydown=e=>{if(input.readOnly)return;if(e.key==='Escape'){close();return}if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(list.hidden)show();else if(matches.length)highlight((active+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length,true);return}if(e.key==='Enter'&&!e.ctrlKey&&!e.metaKey&&!list.hidden){e.preventDefault();if(active>=0&&choose(matches[active]))behavior.advance?.({justSelected:true,trigger:'enter'});return}if(e.key==='Tab'){
+  input.onkeydown=e=>{if(input.readOnly)return;if(e.key==='Escape'){close();return}if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(list.hidden)show();else if(matches.length){highlight((active+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length,true);navigated=true}return}if(e.key==='Enter'&&!e.ctrlKey&&!e.metaKey&&!list.hidden){e.preventDefault();if(active>=0&&choose(matches[active]))behavior.advance?.({justSelected:true,trigger:'enter'});return}if(e.key==='Tab'){
       // Confirma a opção e executa a navegação no mesmo evento, sem depender do blur.
       let justSelected=false;
-      if(!hidden.value&&input.value.trim()){
+      if(!list.hidden&&navigated&&active>=0){
+        justSelected=choose(matches[active]);
+      }else if(!hidden.value&&input.value.trim()){
         if(list.hidden)show();
         const exact=matches.find(x=>normalizeText(x.label)===normalizeText(input.value));
         justSelected=choose(exact||matches[active]);
@@ -2940,6 +3108,7 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows}
 
   pendingBgSaves++;
   updateConnectionStatus();
+  renderPositionConflicts();
 
   const label=`${name('clubes',gamePayload.casa_id)} ${gamePayload.gols_casa} x ${gamePayload.gols_fora} ${name('clubes',gamePayload.fora_id)} (${date(gamePayload.data)})`;
   bgSaveQueue.push(async()=>{
@@ -2980,6 +3149,7 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows}
       data.jogo_jogadores=[...data.jogo_jogadores.filter(r=>r.jogo_id!==tempId&&r.jogo_id!==savedGame.id),...savedLineup];
       data.jogo_gols=[...data.jogo_gols.filter(r=>r.jogo_id!==tempId&&r.jogo_id!==savedGame.id),...savedGoals];
       refreshGameListIfVisible();
+      renderPositionConflicts();
     }catch(e){
       if(insertedId){try{await db.from('jogos').delete().eq('id',insertedId)}catch{}}
       if(wasEdit&&prevGame){
@@ -3005,6 +3175,7 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows}
         goalRows:goalRows.map(r=>({...r}))
       }];
       renderBgErrors();
+      renderPositionConflicts();
       notify(`Erro ao salvar "${label}" em segundo plano: ${msg}`,true);
       if(page==='jogos'&&jogosView==='list')jogos();
     }finally{
@@ -3017,6 +3188,18 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows}
 function retryBgGameSave(errId){
   const err=bgSaveErrors.find(e=>e.id===errId);
   if(!err)return;
+  const posConflicts=findPositionConflictsForGame({...err.gamePayload,editId:err.editId||null});
+  if(posConflicts.sameGame||posConflicts.entries.length){
+    const msg=posConflicts.sameGame
+      ?`Não foi possível reenviar "${err.label}": mandante e visitante estão na mesma posição (${posConflicts.posCasa}º).`
+      :`Não foi possível reenviar "${err.label}": posição duplicada na rodada ${err.gamePayload.rodada} (${name('campeonatos',err.gamePayload.campeonato_id)} · ${posConflicts.season}).`;
+    notifyWithLinks(msg,posConflicts.entries.map(c=>({
+      gameId:c.otherGame.id,
+      focusField:c.otherSide==='casa'?'posicao_casa':'posicao_fora',
+      label:`Editar ${name('clubes',c.otherGame.casa_id)} x ${name('clubes',c.otherGame.fora_id)} (${c.pos}º)`
+    })),true);
+    return;
+  }
   bgSaveErrors=bgSaveErrors.filter(e=>e.id!==errId);
   renderBgErrors();
   notify(`Reenviando "${err.label}" em segundo plano…`);
@@ -3103,6 +3286,7 @@ function renderGameForm(){
         <label>Posição do mandante<input name="posicao_casa" type="number" min="1" step="1" value="${esc(x.posicao_casa??'')}" placeholder="Ex.: 4"></label>
         <label>Posição do visitante<input name="posicao_fora" type="number" min="1" step="1" value="${esc(x.posicao_fora??'')}" placeholder="Ex.: 12"></label>
       </div>
+      <div class="position-conflict-inline" id="position-conflict-inline" role="alert" hidden></div>
       <div class="result"><span>Vencedor: <strong id="winner">—</strong></span><span>Capacidade: <strong id="capacity">—</strong></span><span>Tx. ocupação: <strong id="occupation">—</strong></span></div>
     </div>
     <div class="panel lineup-import-panel">
@@ -3475,6 +3659,7 @@ function renderGameForm(){
         row.innerHTML=`<span class="lineup-num">${idx+1}.</span><span class="lineup-meta-avatar" data-player-avatar>${playerAvatarMarkup(gp)}</span><span class="lineup-meta-shirt" data-player-shirt>${playerShirtMarkup(gp)}</span>${comboBox(key,items,g.jogador_id,true,'Autor do gol')}<input type="number" min="1" max="${Math.max(1,score-own)}" step="1" value="${esc(g.gols)}" aria-label="Quantidade de gols do autor ${idx+1}">`;
         goalsListEl.append(row);
         goalRowsEls.push(row);
+        const qtyInput=row.querySelector('input[type="number"]');
         const c=bindCombo(row,key,()=>participatingPlayerOptions(side,idx),id=>{
           st.goals[idx].jogador_id=id;
           updateRowPlayerMeta(row,id);
@@ -3483,7 +3668,21 @@ function renderGameForm(){
         },true,{
           includeAll:false,
           autoSelectOnBlur:true,
-          advance:({justSelected}={})=>{
+          advance:({justSelected,trigger}={})=>{
+            if(trigger==='tab'){
+              qtyInput.focus();
+              qtyInput.select?.();
+              return true;
+            }
+            if(trigger==='enter'){
+              const nextInput=goalCombos[idx+1]?.input;
+              if(nextInput){
+                nextInput.focus();
+                return true;
+              }
+              if(side==='casa'&&areSideGoalsComplete('casa')&&sideControllers.fora?.focusFirstPendingGoal())return true;
+              return false;
+            }
             if(side==='casa'&&areSideGoalsComplete('casa')&&(justSelected||sideScore('casa')-Math.max(0,st.ownGoals)<=1)){
               if(sideControllers.fora?.focusFirstPendingGoal())return true;
             }
@@ -3493,7 +3692,6 @@ function renderGameForm(){
           onClear:()=>{st.goals[idx].jogador_id='';updateRowPlayerMeta(row,'');updateBadges()}
         });
         goalCombos.push(c);
-        const qtyInput=row.querySelector('input[type="number"]');
         qtyInput.addEventListener('input',()=>{
           if(qtyInput.value==='')return;
           const n=Number(qtyInput.value);
@@ -3832,6 +4030,55 @@ function renderGameForm(){
       if(automaticAway)sideControllers.fora.setClub(awayCombo.hidden.value);
     }
   }
+  const posCasaInput=f.elements.namedItem('posicao_casa');
+  const posForaInput=f.elements.namedItem('posicao_fora');
+  const posConflictInline=form.querySelector('#position-conflict-inline');
+  const checkPositionConflictsUI=()=>{
+    const v=values();
+    const res=findPositionConflictsForGame({
+      campeonato_id:v.campeonato_id,
+      data:v.data,
+      rodada:v.rodada,
+      casa_id:v.casa_id,
+      fora_id:v.fora_id,
+      posicao_casa:v.posicao_casa,
+      posicao_fora:v.posicao_fora,
+      editId:edit
+    });
+    const casaBad=res.sameGame||res.entries.some(c=>c.side==='casa');
+    const foraBad=res.sameGame||res.entries.some(c=>c.side==='fora');
+    posCasaInput.classList.toggle('input-error',casaBad);
+    posForaInput.classList.toggle('input-error',foraBad);
+    if(!res.sameGame&&!res.entries.length){
+      posConflictInline.hidden=true;
+      posConflictInline.innerHTML='';
+      return res;
+    }
+    const msgs=[];
+    if(res.sameGame){
+      msgs.push(`Mandante e visitante não podem ocupar a mesma posição (${res.posCasa}º) na mesma partida.`);
+    }
+    for(const c of res.entries){
+      const sideLabel=c.side==='casa'?'Mandante':'Visitante';
+      msgs.push(`${sideLabel} na posição ${c.pos}º conflita com ${name('clubes',c.otherClubId)} (${c.pos}º) na rodada ${c.round} (${name('campeonatos',v.campeonato_id)} · ${c.season}).`);
+    }
+    const byGame=new Map();
+    for(const c of res.entries){
+      if(!byGame.has(c.otherGame.id))byGame.set(c.otherGame.id,{game:c.otherGame,focusField:c.otherSide==='casa'?'posicao_casa':'posicao_fora',pos:c.pos});
+    }
+    const linksHtml=byGame.size
+      ?`<div class="position-conflict-links">${[...byGame.values()].map(item=>{
+        const g=item.game;
+        const label=`Editar ${name('clubes',g.casa_id)} x ${name('clubes',g.fora_id)} (${date(g.data)} · ${item.pos}º)`;
+        if(g._pending)return `<span class="conflict-edit-link">Salvando… ${esc(label)}</span>`;
+        return `<a class="conflict-edit-link" href="${editGameHref(g.id)}" data-edit-game="${esc(g.id)}" data-focus-pos="${esc(item.focusField)}">${esc(label)}</a>`;
+      }).join('')}</div>`
+      :'';
+    posConflictInline.innerHTML=msgs.map(m=>`<p>${esc(m)}</p>`).join('')+linksHtml;
+    posConflictInline.hidden=false;
+    bindConflictEditLinks(posConflictInline);
+    return res;
+  };
   function refreshClubSelections(){
     const oldHome=homeCombo.hidden.value, oldAway=awayCombo.hidden.value;
     if(automaticAway){awayCombo.clear(false);automaticAway=false;}
@@ -3842,6 +4089,7 @@ function renderGameForm(){
     if(oldHome!==homeCombo.hidden.value)sideControllers.casa.setClub(homeCombo.hidden.value);
     if(oldAway!==awayCombo.hidden.value)sideControllers.fora.setClub(awayCombo.hidden.value);
     preview();
+    checkPositionConflictsUI();
   }
   const campCombo=bindCombo(form,'campeonato_id',options('campeonatos'),refreshClubSelections,false,{onClear:refreshClubSelections});
   if(!edit){
@@ -3901,8 +4149,13 @@ function renderGameForm(){
   f.elements.namedItem('rodada').addEventListener('change',refreshClubSelections);
   f.elements.namedItem('data').addEventListener('input',refreshClubSelections);
   f.elements.namedItem('data').addEventListener('change',refreshClubSelections);
+  posCasaInput.addEventListener('input',checkPositionConflictsUI);
+  posCasaInput.addEventListener('change',checkPositionConflictsUI);
+  posForaInput.addEventListener('input',checkPositionConflictsUI);
+  posForaInput.addEventListener('change',checkPositionConflictsUI);
   f.oninput=preview;
   preview();
+  checkPositionConflictsUI();
   form.querySelector('[data-cancel]').addEventListener('click',()=>{edit=null;jogosView='list';notify('');render()});
 
   const processLineupPaste=()=>{
@@ -4029,6 +4282,27 @@ function renderGameForm(){
     const invalidPos=p=>p!==null&&(!Number.isInteger(p)||p<1);
     if(positionRequired&&(posCasa===null||posFora===null))return fail('Informe a posição do mandante e a posição do visitante na tabela (obrigatório a partir da 2ª rodada).');
     if(invalidPos(posCasa)||invalidPos(posFora))return fail('Informe posições válidas (números inteiros a partir de 1).');
+    const posConflicts=checkPositionConflictsUI();
+    if(posConflicts.sameGame){
+      posCasaInput.focus();
+      return fail(`Não é possível salvar: mandante e visitante não podem estar na mesma posição (${posCasa}º).`);
+    }
+    if(posConflicts.entries.length){
+      const firstSide=posConflicts.entries[0].side;
+      (firstSide==='casa'?posCasaInput:posForaInput).focus();
+      const details=posConflicts.entries.map(c=>`${c.pos}º já está cadastrada para ${name('clubes',c.otherClubId)} (${name('clubes',c.otherGame.casa_id)} x ${name('clubes',c.otherGame.fora_id)})`).join('; ');
+      notifyWithLinks(
+        `Não é possível salvar: posição duplicada na rodada ${roundTrim} (${name('campeonatos',v.campeonato_id)} · ${posConflicts.season}): ${details}.`,
+        posConflicts.entries.filter(c=>!c.otherGame._pending).map(c=>({
+          gameId:c.otherGame.id,
+          focusField:c.otherSide==='casa'?'posicao_casa':'posicao_fora',
+          label:`Editar ${name('clubes',c.otherGame.casa_id)} x ${name('clubes',c.otherGame.fora_id)} (${c.pos}º)`
+        })),
+        true
+      );
+      window.scrollTo({top:0,behavior:'smooth'});
+      return;
+    }
 
     const golsCasa=Number(v.gols_casa), golsFora=Number(v.gols_fora);
     const formacaoCasa=lineup.casa.formation.trim(), formacaoFora=lineup.fora.formation.trim();
