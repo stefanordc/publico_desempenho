@@ -10,12 +10,16 @@ function positionSelect(value=''){return `<label>Posição<select name="posicao"
 function shirtNumberField(value=''){return `<label>Número da camisa<input name="numero_camisa" type="number" min="1" max="999" step="1" value="${esc(value??'')}" placeholder="Ex.: 10"></label>`}
 function quickPasteMarkup({multi=false}={}){
   if(multi){
-    return `<div class="quick-import"><label class="quick-import-label" for="quick-player-paste">Colar dados dos jogadores (um ou vários, um por linha)</label><textarea id="quick-player-paste" rows="3" data-quick-paste autocomplete="off" placeholder="Cole um ou vários jogadores (um por linha)&#10;Ex.: Milinković-Savić    Vanja Milinković-Savić    Goleiro    20/02/1997    Sérvia    15.000.000    32"></textarea><label class="quick-import-label" for="quick-player-photos-paste">Colar fotos dos jogadores (opcional · camisa, nome e URL, um por linha)</label><div class="quick-import-row quick-import-row-multi"><textarea id="quick-player-photos-paste" rows="3" data-quick-photos-paste autocomplete="off" placeholder="Opcional: cole a lista de fotos (aceita Camisa + Nome + URL ou Nome + Camisa + URL)&#10;Ex.: 1    Lukasz Skorupski    https://..."></textarea><button type="button" class="secondary" data-process-paste>Processar</button></div><div class="batch-progress" data-batch-progress hidden></div></div>`;
+    return `<div class="quick-import"><label class="quick-import-label" for="quick-player-paste">Colar dados dos jogadores (um ou vários, um por linha — foto na última coluna)</label><div class="quick-import-row quick-import-row-multi"><textarea id="quick-player-paste" rows="4" data-quick-paste autocomplete="off" placeholder="Cole um ou vários jogadores (um por linha, com a URL da foto no final se houver)&#10;Ex.: Courtois&#9;Thibaut Courtois&#9;Goleiro&#9;11/05/1992&#9;Bélgica&#9;15.000.000&#9;1&#9;https://..."></textarea><button type="button" class="secondary" data-process-paste>Processar</button></div><div class="batch-progress" data-batch-progress hidden></div></div>`;
   }
-  return `<div class="quick-import"><label class="quick-import-label" for="quick-player-paste">Colar linha de dados do jogador</label><div class="quick-import-row"><input id="quick-player-paste" type="text" data-quick-paste autocomplete="off" placeholder="Ex.: Mandas    Chrīstos Mandas    Goleiro    17/09/2001    Grécia    10.000.000    35"><button type="button" class="secondary" data-process-paste>Processar</button></div></div>`;
+  return `<div class="quick-import"><label class="quick-import-label" for="quick-player-paste">Colar linha de dados do jogador</label><div class="quick-import-row"><input id="quick-player-paste" type="text" data-quick-paste autocomplete="off" placeholder="Ex.: Courtois    Thibaut Courtois    Goleiro    11/05/1992    Bélgica    15.000.000    1    https://..."><button type="button" class="secondary" data-process-paste>Processar</button></div></div>`;
 }
 function splitPlayerPasteLines(raw){
   return String(raw??'').replace(/\r\n?/g,'\n').split('\n').filter(line=>line.trim().length>0);
+}
+function extractPhotoUrl(raw){
+  const m=String(raw??'').match(/https?:\/\/[^\s<>"'|)\]]+/i);
+  return m?m[0].replace(/[.,;]+$/,''):'';
 }
 function normalizePlayerKey(s){
   return normalizeText(s)
@@ -30,158 +34,6 @@ function sharesMeaningfulToken(a,b){
   if(!a||!b)return false;
   const setA=new Set(a.split(' ').filter(t=>t.length>=3));
   return b.split(' ').some(t=>t.length>=3&&setA.has(t));
-}
-function parsePlayerPhotosPaste(raw){
-  const lines=splitPlayerPasteLines(raw);
-  const entries=[];
-  const extractUrl=s=>{
-    const m=String(s??'').match(/https?:\/\/[^\s<>"'|)\]]+/i);
-    return m?m[0].replace(/[.,;]+$/,''):'';
-  };
-  for(const rawLine of lines){
-    const line=rawLine.replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\u00a0/g,' ').trim();
-    if(!line)continue;
-    let parts=line.includes('\t')
-      ? line.split('\t').map(s=>s.trim()).filter(Boolean)
-      : line.includes('|')
-        ? line.split('|').map(s=>s.trim()).filter(Boolean)
-        : line.split(/\s{2,}/).map(s=>s.trim()).filter(Boolean);
-    let urlIdx=parts.findIndex(p=>Boolean(extractUrl(p)));
-    let url=urlIdx!==-1?extractUrl(parts[urlIdx]):'';
-    let otherParts=[];
-    if(urlIdx!==-1){
-      const leftover=parts[urlIdx].replace(url,'').replace(/[<>[\]()]/g,' ').trim();
-      otherParts=[...parts.slice(0,urlIdx),...(leftover?[leftover]:[]),...parts.slice(urlIdx+1)];
-    }else{
-      url=extractUrl(line);
-      if(!url)continue;
-      const beforeUrl=line.slice(0,line.indexOf(url)).trim();
-      const afterUrl=line.slice(line.indexOf(url)+url.length).trim();
-      otherParts=[beforeUrl,afterUrl].filter(Boolean);
-    }
-    let camisa='';
-    const nameParts=[];
-    for(const tok of otherParts){
-      const parsedShirt=parsePasteShirtNumber(tok);
-      if(!camisa&&parsedShirt)camisa=parsedShirt;
-      else nameParts.push(tok);
-    }
-    let nome=nameParts.join(' ').replace(/\s+/g,' ').trim();
-    if(!camisa&&nome){
-      const lead=nome.match(/^#?(\d{1,3})\s+(.+)$/);
-      if(lead&&parsePasteShirtNumber(lead[1])){
-        camisa=parsePasteShirtNumber(lead[1]);
-        nome=lead[2].trim();
-      }else{
-        const trail=nome.match(/^(.+?)\s+#?(\d{1,3})$/);
-        if(trail&&parsePasteShirtNumber(trail[2])){
-          camisa=parsePasteShirtNumber(trail[2]);
-          nome=trail[1].trim();
-        }
-      }
-    }
-    const key=normalizePlayerKey(nome);
-    if(!key&&!camisa)continue;
-    entries.push({nome,camisa,url,key});
-  }
-  return entries;
-}
-function linkPhotosToQueue(q,entries){
-  if(!q?.items?.length||!entries?.length)return 0;
-  const used=new Set();
-  const pickOne=(cands,camisa)=>{
-    const avail=cands.filter(c=>!used.has(c));
-    if(avail.length===1)return avail[0];
-    if(avail.length>1&&camisa){
-      const byShirt=avail.filter(c=>c.camisa===camisa);
-      if(byShirt.length===1)return byShirt[0];
-    }
-    return null;
-  };
-  const assign=(item,entry)=>{
-    used.add(entry);
-    if(item.photoUrl!==entry.url){
-      item.photoUrl=entry.url;
-      item.photoData=undefined;
-      item.photoPromise=null;
-    }
-  };
-  let matched=0;
-  // Pass 1: correspondência exata pelo nome popular ou nome completo
-  for(const item of q.items){
-    const {nome_popular,nome_completo,numero_camisa}=item.parsed.values;
-    const pk=normalizePlayerKey(nome_popular);
-    const fk=normalizePlayerKey(nome_completo);
-    const exact=
-      (pk&&pickOne(entries.filter(e=>e.key===pk),numero_camisa))||
-      (fk&&pickOne(entries.filter(e=>e.key===fk),numero_camisa));
-    if(exact){assign(item,exact);matched++}
-  }
-  // Pass 2: correspondência por token no nome popular ou nome completo (respeitando camisa quando presente)
-  for(const item of q.items){
-    if(item.photoUrl)continue;
-    const {nome_popular,nome_completo,numero_camisa}=item.parsed.values;
-    const pk=normalizePlayerKey(nome_popular);
-    const fk=normalizePlayerKey(nome_completo);
-    const shirtOk=e=>!(numero_camisa&&e.camisa&&e.camisa!==numero_camisa);
-    let found=null;
-    if(pk.length>=3){
-      found=pickOne(entries.filter(e=>shirtOk(e)&&(hasTokenSequence(e.key,pk)||(e.key.length>=3&&hasTokenSequence(pk,e.key)))),numero_camisa);
-    }
-    if(!found&&fk){
-      const fullCands=entries.filter(e=>!used.has(e)&&shirtOk(e)&&e.key.length>=3&&(hasTokenSequence(fk,e.key)||hasTokenSequence(e.key,fk)));
-      if(numero_camisa){
-        const both=fullCands.filter(e=>e.camisa===numero_camisa);
-        if(both.length===1)found=both[0];
-      }
-      if(!found&&fullCands.length===1)found=fullCands[0];
-    }
-    if(found){assign(item,found);matched++}
-  }
-  // Pass 3: mesma camisa + ao menos um sobrenome/palavra em comum (ex.: abreviações)
-  for(const item of q.items){
-    if(item.photoUrl)continue;
-    const {nome_popular,nome_completo,numero_camisa}=item.parsed.values;
-    if(!numero_camisa)continue;
-    const pk=normalizePlayerKey(nome_popular);
-    const fk=normalizePlayerKey(nome_completo);
-    const sameShirt=entries.filter(e=>!used.has(e)&&e.camisa===numero_camisa&&(sharesMeaningfulToken(e.key,pk)||sharesMeaningfulToken(e.key,fk)));
-    if(sameShirt.length===1){assign(item,sameShirt[0]);matched++}
-  }
-  // Pass 4: correspondência única por sequência de tokens mesmo se a camisa divergir (ex.: mudança de numeração)
-  for(const item of q.items){
-    if(item.photoUrl)continue;
-    const {nome_popular,nome_completo,numero_camisa}=item.parsed.values;
-    const pk=normalizePlayerKey(nome_popular);
-    const fk=normalizePlayerKey(nome_completo);
-    let found=null;
-    if(pk.length>=3){
-      found=pickOne(entries.filter(e=>hasTokenSequence(e.key,pk)||(e.key.length>=3&&hasTokenSequence(pk,e.key))),numero_camisa);
-    }
-    if(!found&&fk){
-      found=pickOne(entries.filter(e=>e.key.length>=3&&(hasTokenSequence(fk,e.key)||hasTokenSequence(e.key,fk))),numero_camisa);
-    }
-    if(found){assign(item,found);matched++}
-  }
-  // Pass 5: sobrenome/palavra distinta (>= 4 letras) em comum quando única entre os restantes
-  const sharesDistinctToken=(a,b)=>{
-    if(!a||!b)return false;
-    const setA=new Set(a.split(' ').filter(t=>t.length>=4));
-    return b.split(' ').some(t=>t.length>=4&&setA.has(t));
-  };
-  for(const item of q.items){
-    if(item.photoUrl)continue;
-    const {nome_popular,nome_completo}=item.parsed.values;
-    const pk=normalizePlayerKey(nome_popular);
-    const fk=normalizePlayerKey(nome_completo);
-    const cands=entries.filter(e=>!used.has(e)&&(sharesDistinctToken(e.key,pk)||sharesDistinctToken(e.key,fk)));
-    if(cands.length===1){
-      const entry=cands[0];
-      const otherClaims=q.items.some(other=>other!==item&&!other.photoUrl&&(sharesDistinctToken(entry.key,normalizePlayerKey(other.parsed.values.nome_popular))||sharesDistinctToken(entry.key,normalizePlayerKey(other.parsed.values.nome_completo))));
-      if(!otherClaims){assign(item,entry);matched++}
-    }
-  }
-  return matched;
 }
 async function imageBlobToWebp(blob){
   const drawToWebp=(src,w,h)=>{
@@ -320,8 +172,15 @@ function parsePasteShirtNumber(raw){
 function parsePlayerPaste(raw){
   const cleaned=String(raw??'').replace(/^[\r\n]+|[\r\n]+$/g,'');
   let rawFields={nome_popular:'',nome_completo:'',posicao:'',data_nascimento:'',nacionalidade:'',valor_mercado:'',numero_camisa:''};
+  let photoUrl='';
   if(cleaned.includes('\t')){
     const parts=cleaned.split('\t').map(s=>s.trim());
+    photoUrl=parts.slice(7).map(extractPhotoUrl).find(Boolean)||'';
+    let shirtRaw=parts[6]??'';
+    if(!photoUrl){
+      const urlInShirt=extractPhotoUrl(shirtRaw);
+      if(urlInShirt){photoUrl=urlInShirt;shirtRaw=''}
+    }
     rawFields={
       nome_popular:parts[0]??'',
       nome_completo:parts[1]??'',
@@ -329,10 +188,16 @@ function parsePlayerPaste(raw){
       data_nascimento:parts[3]??'',
       nacionalidade:parts[4]??'',
       valor_mercado:parts[5]??'',
-      numero_camisa:parts[6]??''
+      numero_camisa:shirtRaw
     };
   }else{
-    const parts=cleaned.trim()?cleaned.trim().split(/\s{2,}/).map(s=>s.trim()):[];
+    let parts=cleaned.trim()?cleaned.trim().split(/\s{2,}/).map(s=>s.trim()):[];
+    const urlIdx=parts.findIndex(p=>Boolean(extractPhotoUrl(p)));
+    if(urlIdx!==-1){
+      photoUrl=extractPhotoUrl(parts[urlIdx]);
+      const leftover=parts[urlIdx].replace(photoUrl,'').trim();
+      parts=[...parts.slice(0,urlIdx),...(leftover?[leftover]:[]),...parts.slice(urlIdx+1)];
+    }
     const dateIdx=parts.findIndex(p=>Boolean(parsePasteDate(p)));
     if(parts.length===7){
       rawFields={
@@ -397,11 +262,31 @@ function parsePlayerPaste(raw){
   };
   const missing=Object.entries(values).filter(([,v])=>!v).map(([k])=>k);
   const rawPosicao=isEmptyPasteToken(rawFields.posicao)?'':rawFields.posicao.trim();
-  return {values,missing,rawPosicao};
+  return {values,missing,rawPosicao,photoUrl};
 }
 const PLAYER_PASTE_FIELDS=['nome_popular','nome_completo','posicao','data_nascimento','nacionalidade','valor_mercado','numero_camisa'];
 let playerQueue=null;
 let playerQueueSavedPrefix='';
+let lastBulkPlayerPaste=null;
+function bulkPasteStorageKey(){return 'pd-last-bulk-player-paste:'+(user?.id||'anon')}
+function readLastBulkPlayerPaste(){
+  if(lastBulkPlayerPaste)return lastBulkPlayerPaste;
+  try{
+    const raw=JSON.parse(sessionStorage.getItem(bulkPasteStorageKey())||'null');
+    if(raw&&typeof raw.clubId==='string'&&typeof raw.signature==='string'){
+      lastBulkPlayerPaste=raw;
+      return raw;
+    }
+  }catch{}
+  return null;
+}
+function storeLastBulkPlayerPaste(val){
+  lastBulkPlayerPaste=val||null;
+  try{
+    if(val)sessionStorage.setItem(bulkPasteStorageKey(),JSON.stringify(val));
+    else sessionStorage.removeItem(bulkPasteStorageKey());
+  }catch{}
+}
 function findDuplicatePlayerInClub({nome_completo,data_nascimento,clube_id},excludeId=null){
   const fullName=normalizeText(nome_completo).replace(/\s+/g,' ');
   const dob=String(data_nascimento??'').trim();
@@ -490,7 +375,6 @@ async function copyText(text){
 }
 function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedPos=()=>'',message=notify,onClearImage=()=>{},onSetImage=()=>{},onLoadingImage=()=>{},onFailedPhoto=()=>{},hasImage=()=>false,onAutoSave=null}={}){
   const pasteInput=form.querySelector('[data-quick-paste]');
-  const photosInput=form.querySelector('[data-quick-photos-paste]');
   const btn=form.querySelector('[data-process-paste]');
   const progressEl=form.querySelector('[data-batch-progress]');
   if(!pasteInput||!btn)return null;
@@ -674,6 +558,13 @@ function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedP
       return;
     }
 
+    const retryPhoto=()=>{
+      if(!item)return;
+      item.photoData=undefined;
+      item.photoPromise=null;
+      if(multi&&playerQueue)loadCurrentQueueItem({autoSave:true});
+      else applyParsed(parsed,{item});
+    };
     if(hasLinkedPhoto&&item.photoData===undefined){
       onClearImage();
       onLoadingImage(true);
@@ -690,11 +581,7 @@ function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedP
           if(tryAutoSave(loaded))return;
           await stopForReview({hasPhoto:true,photoFailed:false,extraNote:' Foto vinculada carregada.'});
         }else{
-          onFailedPhoto(item.photoUrl,()=>{
-            item.photoData=undefined;
-            item.photoPromise=null;
-            loadCurrentQueueItem({autoSave:true});
-          });
+          onFailedPhoto(item.photoUrl,retryPhoto);
           await stopForReview({hasPhoto:false,photoFailed:true});
         }
         return;
@@ -711,11 +598,7 @@ function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedP
           submitBtn?.focus();
         }
       }else{
-        onFailedPhoto(item.photoUrl,()=>{
-          item.photoData=undefined;
-          item.photoPromise=null;
-          loadCurrentQueueItem({autoSave:true});
-        });
+        onFailedPhoto(item.photoUrl,retryPhoto);
         renderReviewStatus({hasPhoto:false,photoFailed:true});
       }
       return;
@@ -724,11 +607,7 @@ function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedP
     onClearImage();
     const photoFailed=Boolean(hasLinkedPhoto&&item.photoData===null);
     if(photoFailed){
-      onFailedPhoto(item.photoUrl,()=>{
-        item.photoData=undefined;
-        item.photoPromise=null;
-        loadCurrentQueueItem({autoSave:true});
-      });
+      onFailedPhoto(item.photoUrl,retryPhoto);
     }
     await stopForReview({hasPhoto:false,photoFailed});
   };
@@ -766,6 +645,12 @@ function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedP
         loadCurrentQueueItem({prefix:'Jogador pulado. ',autoSave:true});
       },
       onClear:()=>{
+        if(playerQueue?.isBulk&&!playerQueue.items.some(it=>it.status==='saved')){
+          const cur=readLastBulkPlayerPaste();
+          if(cur&&cur.signature===playerQueue.signature){
+            storeLastBulkPlayerPaste(playerQueue.prevBulkPaste||null);
+          }
+        }
         playerQueue=null;
         cancelAutoPhoto();
         form._waitPosToPhoto=false;
@@ -793,41 +678,43 @@ function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedP
   };
   const run=async()=>{
     const text=pasteInput.value;
-    const photosText=photosInput?.value||'';
-    if(multi&&!text.trim()&&photosText.trim()&&playerQueue?.items?.length){
-      const entries=parsePlayerPhotosPaste(photosText);
-      if(!entries.length){message('Nenhuma URL de foto válida encontrada.',true);photosInput.focus();return}
-      const matched=linkPhotosToQueue(playerQueue,entries);
-      photosInput.value='';
-      playerQueue.autoSavedRun=0;
-      prefetchQueuePhotos(playerQueue,playerQueue.index);
-      loadCurrentQueueItem({photoSummary:`${matched} de ${playerQueue.items.length} fotos vinculadas`,autoSave:true});
-      return;
-    }
     if(!text.trim()){message('Cole os dados do jogador antes de processar.',true);pasteInput.focus();return}
     if(multi){
       const lines=splitPlayerPasteLines(text);
       if(!lines.length){message('Cole os dados do jogador antes de processar.',true);pasteInput.focus();return}
-      playerQueue={items:lines.map(raw=>({raw,parsed:parsePlayerPaste(raw),status:'pending',photoUrl:null,photoData:undefined,photoPromise:null})),index:0,autoSavedTotal:0,autoSavedRun:0};
-      let photoSummary='';
-      if(photosText.trim()){
-        const entries=parsePlayerPhotosPaste(photosText);
-        const matched=linkPhotosToQueue(playerQueue,entries);
-        photoSummary=`${matched} de ${playerQueue.items.length} fotos vinculadas`;
-        photosInput.value='';
+      const isBulk=lines.length>1;
+      const currentClubId=form.elements.namedItem('clube_id')?.value||'';
+      const signature=lines.map(l=>l.trim()).join('\n');
+      const prevBulk=readLastBulkPlayerPaste();
+      if(isBulk&&currentClubId&&prevBulk&&prevBulk.clubId===currentClubId&&prevBulk.signature!==signature){
+        const clubLabel=name('clubes',currentClubId);
+        message(`Não é permitido processar dois elencos diferentes seguidos para o mesmo clube (${clubLabel}). Altere o clube antes de continuar.`,true);
+        const clubInput=form.querySelector('[data-key="clube_id"] input[type="text"]');
+        if(clubInput&&!clubInput.readOnly)clubInput.focus();
+        else form.querySelector('[data-pin="clube_id"]')?.focus();
+        return;
       }
+      const items=lines.map(raw=>{
+        const parsed=parsePlayerPaste(raw);
+        return {raw,parsed,status:'pending',photoUrl:parsed.photoUrl||null,photoData:undefined,photoPromise:null};
+      });
+      const withPhotos=items.filter(it=>Boolean(it.photoUrl)).length;
+      const photoSummary=withPhotos?`${withPhotos} de ${items.length} ${withPhotos===1?'foto identificada':'fotos identificadas'}`:'';
+      playerQueue={items,index:0,autoSavedTotal:0,autoSavedRun:0,isBulk,signature,prevBulkPaste:prevBulk};
+      if(isBulk&&currentClubId)storeLastBulkPlayerPaste({clubId:currentClubId,signature});
       pasteInput.value='';
       onClearImage();
       loadCurrentQueueItem({photoSummary,autoSave:true});
       return;
     }
     const lines=splitPlayerPasteLines(text);
-    const parsed=parsePlayerPaste(lines[0]??text);
-    await applyParsed(parsed);
+    const firstLine=lines[0]??text;
+    const parsed=parsePlayerPaste(firstLine);
+    const singleItem=parsed.photoUrl?{raw:firstLine,parsed,status:'pending',photoUrl:parsed.photoUrl,photoData:undefined,photoPromise:null}:null;
+    await applyParsed(parsed,{item:singleItem});
   };
   btn.onclick=run;
   pasteInput.addEventListener('paste',()=>{setTimeout(()=>{if(pasteInput.value.trim())btn.focus()},0)});
-  photosInput?.addEventListener('paste',()=>{setTimeout(()=>{if(photosInput.value.trim())btn.focus()},0)});
   const onKey=e=>{
     if(multi){
       if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();run()}
@@ -836,7 +723,6 @@ function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedP
     }
   };
   pasteInput.addEventListener('keydown',onKey);
-  photosInput?.addEventListener('keydown',onKey);
   return {loadCurrentQueueItem,syncProgress,cancelAutoPhoto};
 }
 let data=Object.fromEntries(tables.map(t=>[t,[]])), page='home', reg='campeonatos', audience='clubes', perf='geral', edit=null, image=null, user=null, filter={camp:'',year:'',club:'',metric:'media',lineup:'with'}, busy=false, schemaPending=false, jogosView='list';
@@ -956,6 +842,9 @@ function loadBgFailedPlayer(errId){
 function saveNewPlayerInstant(payload,{auto=false}={}){
   const queueRef=playerQueue?.items?.length?playerQueue:null;
   const queueIdx=queueRef?queueRef.index:null;
+  if(queueRef?.isBulk&&payload.clube_id){
+    storeLastBulkPlayerPaste({clubId:payload.clube_id,signature:queueRef.signature});
+  }
   edit=null;
   image=null;
   enqueueBackgroundPlayerSave(payload,{queueRef,queueIdx});
