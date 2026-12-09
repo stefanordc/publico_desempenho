@@ -1188,7 +1188,7 @@ function bindCombo(root,key,items,onChange=()=>{},optional=false,behavior={}){
   function close(){list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant')}
   function highlight(index,scroll=false){active=index;Array.from(list.querySelectorAll('[role="option"]')).forEach((b,i)=>{b.classList.toggle('combo-active',i===active);b.setAttribute('aria-selected',String(i===active));if(i===active){input.setAttribute('aria-activedescendant',b.id);if(scroll)b.scrollIntoView({block:'nearest'})}});if(active<0)input.removeAttribute('aria-activedescendant')}
   function show(){if(input.readOnly)return;list.replaceChildren();const q=hidden.value?'':normalizeText(input.value);matches=available().filter(x=>normalizeText(x.search||x.label).includes(q));if(optional&&behavior.includeAll!==false&&!q)matches=[{id:'',label:'',display:behavior.allLabel||'Todos'},...matches];
-    matches.forEach((x,i)=>{let b=document.createElement('button');b.type='button';b.tabIndex=-1;b.id=list.id+'-'+i;b.setAttribute('role','option');if(x.optionHtml)b.innerHTML=x.optionHtml;else b.textContent=x.display||x.label;b.onmousedown=e=>e.preventDefault();b.onmouseenter=()=>highlight(i);b.onclick=()=>{if(choose(x))behavior.advance?.()};list.append(b)});
+    matches.forEach((x,i)=>{let b=document.createElement('button');b.type='button';b.tabIndex=-1;b.id=list.id+'-'+i;b.setAttribute('role','option');if(x.optionHtml)b.innerHTML=x.optionHtml;else b.textContent=x.display||x.label;b.onmousedown=e=>e.preventDefault();b.onmouseenter=()=>highlight(i);b.onclick=()=>{if(choose(x))behavior.advance?.({justSelected:true,trigger:'click'})};list.append(b)});
     if(!matches.length)list.textContent=typeof behavior.emptyText==='function'?behavior.emptyText():(behavior.emptyText||'Nenhum resultado');list.hidden=false;input.setAttribute('aria-expanded','true');const selected=matches.findIndex(x=>x.id===hidden.value&&Boolean(hidden.value));highlight(selected>=0?selected:matches.length?0:-1);
   }
   function choose(x,emit=true){if(!x)return false;if(x.id&&!available().some(v=>v.id===x.id))return false;input.value=x.label;hidden.value=x.id;input.setCustomValidity('');close();if(emit)onChange(x.id);return true}
@@ -1197,15 +1197,16 @@ function bindCombo(root,key,items,onChange=()=>{},optional=false,behavior={}){
   input.onfocus=show;input.onclick=()=>{if(list.hidden)show()};
   input.oninput=()=>{const previous=hidden.value;hidden.value='';input.setCustomValidity(input.value?'Selecione uma opção da lista.':'');if(previous)behavior.onClear?.();show();if(!input.value&&optional)onChange('')};
   input.onblur=()=>{if((!optional||behavior.autoSelectOnBlur)&&!list.hidden&&!hidden.value&&input.value.trim()&&active>=0)choose(matches[active]);else{if(!optional&&!hidden.value&&behavior.restoreOnEmpty)behavior.restoreOnEmpty();close()}};
-  input.onkeydown=e=>{if(input.readOnly)return;if(e.key==='Escape'){close();return}if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(list.hidden)show();else if(matches.length)highlight((active+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length,true);return}if(e.key==='Enter'&&!e.ctrlKey&&!e.metaKey&&!list.hidden){e.preventDefault();if(active>=0&&choose(matches[active]))behavior.advance?.();return}if(e.key==='Tab'){
+  input.onkeydown=e=>{if(input.readOnly)return;if(e.key==='Escape'){close();return}if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(list.hidden)show();else if(matches.length)highlight((active+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length,true);return}if(e.key==='Enter'&&!e.ctrlKey&&!e.metaKey&&!list.hidden){e.preventDefault();if(active>=0&&choose(matches[active]))behavior.advance?.({justSelected:true,trigger:'enter'});return}if(e.key==='Tab'){
       // Confirma a opção e executa a navegação no mesmo evento, sem depender do blur.
+      let justSelected=false;
       if(!hidden.value&&input.value.trim()){
         if(list.hidden)show();
         const exact=matches.find(x=>normalizeText(x.label)===normalizeText(input.value));
-        choose(exact||matches[active]);
+        justSelected=choose(exact||matches[active]);
       }
       close();
-      if(!e.shiftKey&&hidden.value&&behavior.advance){e.preventDefault();behavior.advance()}
+      if(!e.shiftKey&&hidden.value&&behavior.advance){if(behavior.advance({justSelected,trigger:'tab'})!==false)e.preventDefault()}
     }};
   return {choose,clear,validateSelection,input,hidden};
 }
@@ -3137,6 +3138,16 @@ function renderGameForm(){
     const n=Number(raw);
     return Number.isInteger(n)&&n>0?n:0;
   };
+  const areSideGoalsComplete=side=>{
+    const st=lineup[side];
+    const score=sideScore(side);
+    const own=Math.max(0,Number.isInteger(st.ownGoals)?st.ownGoals:0);
+    if(score<=0||own>score)return false;
+    const target=score-own;
+    if(target===0)return true;
+    const assigned=st.goals.filter(g=>g.jogador_id).reduce((acc,g)=>acc+g.gols,0);
+    return assigned===target;
+  };
   function preview(){
     const v=values(),cap=capacity(v),manual=edit?get('jogos',edit)?.ocupacao_manual:null,occ=manual!=null?Number(manual):v.publico!==''&&cap?Number(v.publico)*100/cap:null;
     $('#capacity').textContent=cap?fmt(cap):'—';
@@ -3472,6 +3483,12 @@ function renderGameForm(){
         },true,{
           includeAll:false,
           autoSelectOnBlur:true,
+          advance:({justSelected}={})=>{
+            if(side==='casa'&&areSideGoalsComplete('casa')&&(justSelected||sideScore('casa')-Math.max(0,st.ownGoals)<=1)){
+              if(sideControllers.fora?.focusFirstPendingGoal())return true;
+            }
+            return false;
+          },
           emptyText:()=>participatingPlayerIds(side).length?'Nenhum outro jogador escalado':'Escale os jogadores primeiro',
           onClear:()=>{st.goals[idx].jogador_id='';updateRowPlayerMeta(row,'');updateBadges()}
         });
@@ -3481,17 +3498,21 @@ function renderGameForm(){
           if(qtyInput.value==='')return;
           const n=Number(qtyInput.value);
           if(!Number.isInteger(n)||n<1)return;
+          const wasComplete=areSideGoalsComplete(side);
           const maxAllowed=Math.max(1,sideScore(side)-Math.max(0,st.ownGoals));
           st.goals[idx].gols=Math.min(maxAllowed,n);
           const targetIdx=renderGoalsList(idx);
+          if(side==='casa'&&!wasComplete&&areSideGoalsComplete('casa')&&sideControllers.fora?.focusFirstPendingGoal())return;
           const refreshed=goalsListEl.querySelectorAll('.goal-row input[type="number"]')[targetIdx>=0?targetIdx:idx];
           if(refreshed){refreshed.focus();refreshed.select?.()}
         });
         qtyInput.addEventListener('change',()=>{
+          const wasComplete=areSideGoalsComplete(side);
           const n=Number(qtyInput.value);
           const maxAllowed=Math.max(1,sideScore(side)-Math.max(0,st.ownGoals));
           st.goals[idx].gols=Number.isInteger(n)&&n>=1?Math.min(maxAllowed,n):1;
           renderGoalsList(idx);
+          if(side==='casa'&&!wasComplete&&areSideGoalsComplete('casa'))sideControllers.fora?.focusFirstPendingGoal();
         });
       });
       updateBadges();
@@ -3602,16 +3623,20 @@ function renderGameForm(){
     });
 
     ownGoalInput.addEventListener('input',()=>{
+      const wasComplete=areSideGoalsComplete(side);
       if(ownGoalInput.value===''){lineup[side].ownGoals=0;renderGoalsList();return}
       const n=Number(ownGoalInput.value);
       lineup[side].ownGoals=Number.isInteger(n)&&n>=0?n:0;
       renderGoalsList();
+      if(side==='casa'&&!wasComplete&&areSideGoalsComplete('casa'))sideControllers.fora?.focusFirstPendingGoal();
     });
     ownGoalInput.addEventListener('change',()=>{
+      const wasComplete=areSideGoalsComplete(side);
       const n=Number(ownGoalInput.value);
       lineup[side].ownGoals=Number.isInteger(n)&&n>=0?n:0;
       ownGoalInput.value=String(lineup[side].ownGoals);
       renderGoalsList();
+      if(side==='casa'&&!wasComplete&&areSideGoalsComplete('casa'))sideControllers.fora?.focusFirstPendingGoal();
     });
 
     panelEl.querySelector('[data-new-player]').onclick=()=>openPlayerDialog(lineup[side].clubId,row=>{
@@ -3767,9 +3792,19 @@ function renderGameForm(){
       renderGoalsList();
     };
 
+    const focusFirstPendingGoal=()=>{
+      const idx=lineup[side].goals.findIndex(g=>!g.jogador_id);
+      if(idx<0)return false;
+      const input=goalCombos[idx]?.input;
+      if(!input)return false;
+      input.focus();
+      input.scrollIntoView?.({block:'nearest',behavior:'smooth'});
+      return true;
+    };
+
     updateHeader();
     renderGoalsList();
-    sideControllers[side]={setClub,renderGoalsList,syncLineupValidation,assignSlot,applyParsedSide};
+    sideControllers[side]={setClub,renderGoalsList,syncLineupValidation,assignSlot,applyParsedSide,focusFirstPendingGoal};
   }
 
   setupTeamPanel('casa');
