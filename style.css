@@ -309,6 +309,3 @@ button.danger{background:#dc2626;color:#fff;border:1px solid #ef4444}
 .position-conflict-inline p{margin:0;color:var(--danger);font-weight:550;line-height:1.4}
 .input-error{border-color:var(--danger)!important;outline:1px solid var(--danger)}
 .notice-links{display:flex;flex-wrap:wrap;gap:6px 8px;margin-top:8px}
-.lineup-links-panel{margin-top:12px;padding:12px 14px;border:1px solid var(--accent);border-radius:10px;display:grid;gap:8px;font-size:12.5px}
-.lineup-links-panel[hidden]{display:none}
-.lineup-link-row{display:flex;justify-content:space-between;align-items:center;gap:10px}

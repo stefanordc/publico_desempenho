@@ -1530,6 +1530,28 @@ function findLinkedPlayer(entry,clubId){
   }
   return null;
 }
+// Vínculo óbvio: mesma camisa e nomes compatíveis ("Aitor Paredes" ↔ "Paredes"),
+// ou nome completo idêntico ao do perfil. Com mais de um candidato, não decide.
+function findObviousPlayer(entry,clubId){
+  const isCoach=entry.tipo==='tecnico';
+  const links=data.jogador_vinculos||[];
+  const tm=transfermarktLinkKey(entry.url);
+  const tokens=v=>normalizePlayerKey(v).split(' ').filter(Boolean);
+  const contains=(a,b)=>b.length>0&&b.every(t=>a.includes(t))&&b.some(t=>t.length>=3);
+  const pool=data.jogadores.filter(p=>
+    p.clube_id===clubId&&(p.posicao==='Técnico')===isCoach&&
+    !(tm&&links.some(r=>r.jogador_id===p.id&&r.chave.startsWith('tm:')&&r.chave!==tm))
+  );
+  const sources=[entry.nome,entry.urlSlugName].map(tokens);
+  const compatible=p=>[p.nome_popular,p.nome_completo].map(tokens).some(t=>sources.some(src=>contains(src,t)||contains(t,src)));
+  const shirt=normalizeShirtVal(entry.camisa);
+  const sameShirt=pool.filter(p=>(isCoach||(shirt&&normalizeShirtVal(p.numero_camisa)===shirt))&&compatible(p));
+  if(sameShirt.length)return sameShirt.length===1?sameShirt[0]:null;
+  const slug=tokens(entry.urlSlugName);
+  if(slug.length<2)return null;
+  const sameName=pool.filter(p=>[p.nome_popular,p.nome_completo].map(tokens).some(t=>t.length===slug.length&&contains(slug,t)));
+  return sameName.length===1?sameName[0]:null;
+}
 async function saveLineupLink(entry,playerId){
   const rows=lineupLinkKeys(entry,entry.clubId).map(chave=>({chave,jogador_id:playerId}));
   if(!rows.length)return;
@@ -1540,12 +1562,6 @@ async function saveLineupLink(entry,playerId){
   }
   const keys=new Set(saved.map(r=>r.chave));
   data.jogador_vinculos=[...(data.jogador_vinculos||[]).filter(r=>!keys.has(r.chave)),...saved];
-}
-async function deleteLineupLink(entry){
-  const keys=lineupLinkKeys(entry,entry.clubId);
-  const {error}=await db.from('jogador_vinculos').delete().in('chave',keys);
-  if(error)throw error;
-  data.jogador_vinculos=(data.jogador_vinculos||[]).filter(r=>!keys.includes(r.chave));
 }
 function matchLineupPerson(entry,clubId,usedIds=new Set()){
   if(!clubId)return null;
@@ -1558,7 +1574,10 @@ function matchLineupPerson(entry,clubId,usedIds=new Set()){
     !usedIds.has(p.id)
   );
   if(!pool.length)return null;
-  return matchStrictLineupEntry(entry,buildPlayerMatchInfo(pool));
+  const strict=matchStrictLineupEntry(entry,buildPlayerMatchInfo(pool));
+  if(strict)return strict;
+  const obvious=findObviousPlayer(entry,clubId);
+  return obvious&&!usedIds.has(obvious.id)?obvious:null;
 }
 function matchLineupBatch(entries,clubId){
   const results=new Array(entries.length).fill(null);
@@ -1590,6 +1609,7 @@ function matchLineupBatch(entries,clubId){
     return linked&&linked.clube_id===clubId?linked:null;
   });
   apply(entry=>matchStrictLineupEntry(entry,info));
+  apply(entry=>findObviousPlayer(entry,clubId));
   return results;
 }
 function findPlayerInOtherClub(entry,excludeClubId){
@@ -3441,7 +3461,7 @@ function renderGameForm(){
       <div class="lineup-import-head">
         <div>
           <h3>Colar escalação da partida</h3>
-          <p>Cole as linhas com clube, lado (Casa/Fora), formação, função (Titular, Reserva, Técnico), camisa, nome e substituição. Jogadores são identificados automaticamente quando <strong>número da camisa + nome popular</strong> são exatamente iguais ou quando já existe um <strong>vínculo salvo</strong>.</p>
+          <p>Cole as linhas com clube, lado (Casa/Fora), formação, função (Titular, Reserva, Técnico), camisa, nome e substituição. Jogadores são identificados automaticamente pela <strong>camisa + nome</strong> compatíveis ou por um <strong>vínculo salvo</strong>.</p>
         </div>
       </div>
       <div class="quick-import-row quick-import-row-multi">
@@ -3450,7 +3470,6 @@ function renderGameForm(){
       </div>
       <div class="lineup-import-status" data-lineup-status hidden></div>
       <div class="lineup-missing-panel" data-lineup-missing hidden></div>
-      <div class="lineup-links-panel" data-lineup-links hidden></div>
     </div>
     <div class="lineup-grid">
       <section class="team-panel" data-side="casa"></section>
@@ -3513,34 +3532,6 @@ function renderGameForm(){
     if(st.coachId===playerId)return 'Técnico';
     return '';
   };
-  const renderLinkedLineupPanel=()=>{
-    const panel=form.querySelector('[data-lineup-links]');
-    linkedLineupEntries=linkedLineupEntries.filter(e=>findAssignedSlotLabel(e.side,e.playerId));
-    panel.hidden=!linkedLineupEntries.length;
-    panel.innerHTML=panel.hidden?'':`<strong>Preenchidos por vínculo salvo (${linkedLineupEntries.length})</strong>${linkedLineupEntries.map(e=>
-      `<div class="lineup-link-row"><span>${e.camisa?`#${esc(e.camisa)} `:''}${esc(e.nome)} → <b>${esc(playerName(e.playerId))}</b></span><button type="button" class="secondary" data-unlink="${esc(e.id)}">Desfazer vínculo</button></div>`
-    ).join('')}`;
-    panel.querySelectorAll('[data-unlink]').forEach(btn=>{
-      btn.onclick=async()=>{
-        const entry=linkedLineupEntries.find(e=>e.id===btn.dataset.unlink);
-        if(!entry)return;
-        btn.disabled=true;
-        try{
-          await deleteLineupLink(entry);
-        }catch(err){
-          btn.disabled=false;
-          notify(err.message||'Não foi possível desfazer o vínculo.',true);
-          return;
-        }
-        linkedLineupEntries=linkedLineupEntries.filter(e=>e.id!==entry.id);
-        sideControllers[entry.side]?.assignSlot(entry.tipo,entry.slotIndex,'',false);
-        unidentifiedLineupEntries=[...unidentifiedLineupEntries,entry];
-        renderMissingLineupPanel();
-        renderLinkedLineupPanel();
-        notify(`Vínculo de "${entry.nome}" desfeito. Escolha o jogador correto.`);
-      };
-    });
-  };
   const renderMissingLineupPanel=()=>{
     if(!unidentifiedLineupEntries.length){
       lineupMissingEl.hidden=true;
@@ -3597,7 +3588,10 @@ function renderGameForm(){
     const resolveMissingEntry=(entry,playerId,actionLabel='cadastrado e inserido na escalação')=>{
       const pl=get('jogadores',playerId);
       sideControllers[entry.side]?.assignSlot(entry.tipo,entry.slotIndex,playerId,entry.substituido);
-      if(findAssignedSlotLabel(entry.side,playerId))saveLineupLink(entry,playerId);
+      if(findAssignedSlotLabel(entry.side,playerId)){
+        saveLineupLink(entry,playerId);
+        linkedLineupEntries.push({...entry,playerId});
+      }
       unidentifiedLineupEntries=unidentifiedLineupEntries.filter(e=>e.id!==entry.id);
       renderMissingLineupPanel();
       const remaining=unidentifiedLineupEntries.length;
@@ -4181,13 +4175,16 @@ function renderGameForm(){
         }
       }
       syncLineupValidation();
+      // Guarda o que foi preenchido sem nome exato e grava os vínculos novos.
       const linked=[];
       const collect=(entry,slotIndex,playerId)=>{
         if(!entry||!playerId)return;
-        const pl=findLinkedPlayer(entry,clubId);
-        if(!pl||pl.id!==playerId)return;
         const strict=matchStrictLineupEntry(entry,buildPlayerMatchInfo(data.jogadores.filter(p=>p.clube_id===clubId&&(p.posicao==='Técnico')===(entry.tipo==='tecnico'))));
-        if(strict?.id!==playerId)linked.push({...entry,id:`linked-${++missingEntrySeq}`,clubId,slotIndex,playerId});
+        const saved=findLinkedPlayer(entry,clubId);
+        if(!saved&&strict?.id===playerId)return;
+        const filled={...entry,clubId,slotIndex,playerId};
+        linked.push(filled);
+        if(saved?.id!==playerId)saveLineupLink(filled,playerId);
       };
       bucket.starters.forEach((entry,idx)=>collect(entry,idx,lineup[side].starters[idx].jogador_id));
       bucket.subs.forEach((entry,idx)=>collect(entry,idx,lineup[side].subs[idx].jogador_id));
@@ -4463,11 +4460,10 @@ function renderGameForm(){
     ];
     renderMissingLineupPanel();
     linkedLineupEntries=[...linkedLineupEntries.filter(e=>!sidesProcessed.includes(e.side)),...nextLinked];
-    renderLinkedLineupPanel();
     preview();
     const warnSuffix=integrity.warnings.length?` Atenção: ${integrity.warnings.join('; ')}.`:'';
     if(unidentifiedLineupEntries.length){
-      setLineupStatus(`${totalMatched} de ${totalEntries} identificados (camisa + nome popular exato ou vínculo salvo). Resolva ${unidentifiedLineupEntries.length===1?'o registro não identificado':'os '+unidentifiedLineupEntries.length+' registros não identificados'} abaixo para liberar o salvamento.${warnSuffix}`,true);
+      setLineupStatus(`${totalMatched} de ${totalEntries} identificados. Resolva ${unidentifiedLineupEntries.length===1?'o registro não identificado':'os '+unidentifiedLineupEntries.length+' registros não identificados'} abaixo para liberar o salvamento.${warnSuffix}`,true);
       notify(`Escalação parcialmente preenchida (${totalMatched}/${totalEntries}). Resolva os registros não identificados para salvar.${warnSuffix}`,true);
     }else{
       lineupPasteEl.value='';
@@ -4608,6 +4604,14 @@ function renderGameForm(){
 
       st.starters.forEach((s,idx)=>lineupRows.push({clube_id:clubId,jogador_id:s.jogador_id,lado:side,tipo:'titular',substituido:Boolean(s.substituido),ordem:idx+1}));
       st.subs.filter(s=>s.jogador_id).forEach((s,idx)=>lineupRows.push({clube_id:clubId,jogador_id:s.jogador_id,lado:side,tipo:'reserva',substituido:Boolean(s.substituido),ordem:idx+1}));
+    }
+
+    // Se um preenchimento automático foi trocado no campo, o vínculo passa a apontar para o novo jogador.
+    for(const e of linkedLineupEntries){
+      if(findAssignedSlotLabel(e.side,e.playerId))continue;
+      const st=lineup[e.side];
+      const current=e.tipo==='tecnico'?st.coachId:(e.tipo==='titular'?st.starters:st.subs)[e.slotIndex]?.jogador_id;
+      if(current){saveLineupLink(e,current);e.playerId=current}
     }
 
     const gamePayload={

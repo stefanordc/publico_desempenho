@@ -57,4 +57,7 @@ Na tela de Jogos, o botão + Cadastrar ao lado de Estádio abre um diálogo com 
 Ao selecionar Casa, se restar exatamente um visitante elegível na rodada, ele será preenchido automaticamente. Tab em Gols fora pula os campos já selecionados e segue para Público ou Estádio quando necessário. Os seletores de estádio exibem apenas o nome.
 
 ### Versão 58
-Ao usar **Vincular existente**, **Cadastrar** ou **Mover** em um jogador não identificado, o vínculo fica salvo no Supabase (pelo ID do perfil no Transfermarkt; sem URL, por clube + camisa + nome) e é aplicado nas próximas colagens. O quadro "Preenchidos por vínculo salvo" permite desfazer um vínculo errado. Requer `migration_vinculos_jogadores.sql`.
+Ao usar **Vincular existente**, **Cadastrar** ou **Mover** em um jogador não identificado, o vínculo fica salvo no Supabase (pelo ID do perfil no Transfermarkt; sem URL, por clube + camisa + nome) e é aplicado nas próximas colagens. Requer `migration_vinculos_jogadores.sql`.
+
+### Versão 59
+Vínculo automático quando há um único candidato no clube: mesma camisa e nomes compatíveis (ex.: "Aitor Paredes" e "Paredes") ou nome completo idêntico ao do perfil. O vínculo é salvo sem perguntar. Para corrigir, troque o jogador no campo da escalação e salve o jogo: o vínculo passa a apontar para o jogador escolhido.
