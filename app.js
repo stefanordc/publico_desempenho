@@ -12,9 +12,9 @@ function positionSelect(value=''){return `<label>Posição<select name="posicao"
 function shirtNumberField(value=''){return `<label>Número da camisa<input name="numero_camisa" type="number" min="1" max="999" step="1" value="${esc(value??'')}" placeholder="Ex.: 10"></label>`}
 function quickPasteMarkup({multi=false}={}){
   if(multi){
-    return `<div class="quick-import"><label class="quick-import-label" for="quick-player-paste">Colar dados dos jogadores (um ou vários, um por linha — foto na última coluna)</label><div class="quick-import-row quick-import-row-multi"><textarea id="quick-player-paste" rows="4" data-quick-paste autocomplete="off" placeholder="Cole um ou vários jogadores (um por linha, com a URL da foto no final se houver)&#10;Ex.: Courtois&#9;Thibaut Courtois&#9;Goleiro&#9;11/05/1992&#9;Bélgica&#9;15.000.000&#9;1&#9;https://..."></textarea><button type="button" class="secondary" data-process-paste>Processar</button></div><div class="batch-progress" data-batch-progress hidden></div></div>`;
+    return `<div class="quick-import"><label class="quick-import-label" for="quick-player-paste">Colar dados dos jogadores (um ou vários, um por linha — cabeçalho e coluna # opcionais, foto na última coluna)</label><div class="quick-import-row quick-import-row-multi"><textarea id="quick-player-paste" rows="4" data-quick-paste autocomplete="off" placeholder="Cole a tabela ou linhas dos jogadores (cabeçalho opcional, coluna # aceita e URL da foto no final)&#10;Ex.: 1&#9;Guido Herrera&#9;Guido Gabriel Herrera&#9;Goleiro&#9;29/02/1992&#9;Argentina&#9;1.400.000&#9;17&#9;https://..."></textarea><button type="button" class="secondary" data-process-paste>Processar</button></div><div class="batch-progress" data-batch-progress hidden></div></div>`;
   }
-  return `<div class="quick-import"><label class="quick-import-label" for="quick-player-paste">Colar linha de dados do jogador</label><div class="quick-import-row"><input id="quick-player-paste" type="text" data-quick-paste autocomplete="off" placeholder="Ex.: Courtois    Thibaut Courtois    Goleiro    11/05/1992    Bélgica    15.000.000    1    https://..."><button type="button" class="secondary" data-process-paste>Processar</button></div></div>`;
+  return `<div class="quick-import"><label class="quick-import-label" for="quick-player-paste">Colar linha de dados do jogador</label><div class="quick-import-row"><input id="quick-player-paste" type="text" data-quick-paste autocomplete="off" placeholder="Ex.: 1    Guido Herrera    Guido Gabriel Herrera    Goleiro    29/02/1992    Argentina    1.400.000    17    https://..."><button type="button" class="secondary" data-process-paste>Processar</button></div></div>`;
 }
 function splitPlayerPasteLines(raw){
   return String(raw??'').replace(/\r\n?/g,'\n').split('\n').filter(line=>line.trim().length>0);
@@ -142,10 +142,47 @@ function isEmptyPasteToken(v){
   const t=String(v??'').trim();
   return !t||/^[-—–]+$/.test(t)||/^(n\/a|null|sem valor|desconhecid[oa])$/i.test(t);
 }
+const PLAYER_POSITION_ALIASES=Object.freeze({
+  'goleiro':'Goleiro','guarda redes':'Goleiro','goalkeeper':'Goleiro','gk':'Goleiro','gol':'Goleiro',
+  'lateral direito':'Lateral-Direito','lateral dir':'Lateral-Direito','lat direito':'Lateral-Direito','lat dir':'Lateral-Direito','ala direito':'Lateral-Direito','ala dir':'Lateral-Direito','defesa direito':'Lateral-Direito','defensor direito':'Lateral-Direito','ld':'Lateral-Direito','rb':'Lateral-Direito','rwb':'Lateral-Direito',
+  'lateral esquerdo':'Lateral-Esquerdo','lateral esq':'Lateral-Esquerdo','lat esquerdo':'Lateral-Esquerdo','lat esq':'Lateral-Esquerdo','ala esquerdo':'Lateral-Esquerdo','ala esq':'Lateral-Esquerdo','defesa esquerdo':'Lateral-Esquerdo','defensor esquerdo':'Lateral-Esquerdo','le':'Lateral-Esquerdo','lb':'Lateral-Esquerdo','lwb':'Lateral-Esquerdo',
+  'zagueiro':'Zagueiro','zagueiro central':'Zagueiro','zagueiro direito':'Zagueiro','zagueiro esquerdo':'Zagueiro','defesa central':'Zagueiro','defensor central':'Zagueiro','central':'Zagueiro','beque':'Zagueiro','quarto zagueiro':'Zagueiro','libero':'Zagueiro','zag':'Zagueiro','cb':'Zagueiro',
+  'volante':'Volante','primeiro volante':'Volante','segundo volante':'Volante','1o volante':'Volante','2o volante':'Volante','1 volante':'Volante','2 volante':'Volante','meia defensivo':'Volante','meio campista defensivo':'Volante','medio defensivo':'Volante','trinco':'Volante','vol':'Volante','cdm':'Volante','dm':'Volante',
+  'meia':'Meia','meia central':'Meia','meia ofensivo':'Meia','meia atacante':'Meia','meia direita':'Meia','meia esquerda':'Meia','meia direito':'Meia','meia esquerdo':'Meia','meia armador':'Meia','meia ala':'Meia','meia interior':'Meia','armador':'Meia','meio campista':'Meia','meio campista central':'Meia','meio campista ofensivo':'Meia','meio campista direito':'Meia','meio campista esquerdo':'Meia','meio campo':'Meia','medio':'Meia','medio centro':'Meia','medio central':'Meia','medio ofensivo':'Meia','medio direito':'Meia','medio esquerdo':'Meia','medio ala':'Meia','interior':'Meia','interior direito':'Meia','interior esquerdo':'Meia','cm':'Meia','cam':'Meia','rm':'Meia','lm':'Meia','am':'Meia','mc':'Meia','mo':'Meia','me':'Meia','md':'Meia',
+  'atacante':'Atacante','ponta':'Atacante','ponta direita':'Atacante','ponta esquerda':'Atacante','ponta direito':'Atacante','ponta esquerdo':'Atacante','extremo':'Atacante','extremo direito':'Atacante','extremo esquerdo':'Atacante','centroavante':'Atacante','centro avante':'Atacante','2o atacante':'Atacante','2 atacante':'Atacante','segundo atacante':'Atacante','avancado':'Atacante','ponta de lanca':'Atacante','falso 9':'Atacante','falso nove':'Atacante','atacante central':'Atacante','atacante direito':'Atacante','atacante esquerdo':'Atacante','st':'Atacante','cf':'Atacante','rw':'Atacante','lw':'Atacante','ss':'Atacante','fw':'Atacante','ca':'Atacante','pe':'Atacante','pd':'Atacante','sa':'Atacante',
+  'tecnico':'Técnico','treinador':'Técnico','treinador principal':'Técnico','tecnico interino':'Técnico','comandante':'Técnico','coach':'Técnico','manager':'Técnico','head coach':'Técnico'
+});
+const PLAYER_PASTE_HEADER_TOKENS=new Set([
+  '#','n','no','num','numero','ordem',
+  'nome popular','nome','jogador','atleta',
+  'nome completo',
+  'posicao','pos',
+  'data de nascimento','nascimento','data nascimento',
+  'nacionalidade','pais',
+  'valor de mercado','valor','mercado',
+  'numero da camisa','camisa',
+  'foto','imagem','url','link'
+]);
+function isPlayerPasteHeaderLine(raw){
+  const line=String(raw??'').replace(/[\u200b-\u200d\ufeff]/g,'').trim();
+  if(!line||extractPhotoUrl(line))return false;
+  const rawParts=line.includes('\t')
+    ? line.split('\t').map(s=>s.trim())
+    : line.split(/\s{2,}/).map(s=>s.trim());
+  if(rawParts.some(p=>Boolean(parsePasteDate(p))))return false;
+  const tokens=rawParts
+    .map(p=>normalizeText(p).replace(/[º°ª]/g,'o').replace(/[^a-z0-9#]+/g,' ').trim())
+    .filter(Boolean);
+  if(tokens.length<2)return false;
+  const matched=tokens.filter(t=>PLAYER_PASTE_HEADER_TOKENS.has(t)).length;
+  return matched>=3||(matched>=2&&(tokens[0]==='#'||tokens[0]==='nome popular'||tokens[0]==='nome'));
+}
 function matchPlayerPosition(raw){
   if(isEmptyPasteToken(raw))return '';
-  const norm=normalizeText(raw).replace(/[-_\s]+/g,' ');
-  return PLAYER_POSITIONS.find(p=>normalizeText(p).replace(/[-_\s]+/g,' ')===norm)||'';
+  const norm=normalizeText(raw).replace(/[º°ª]/g,'o').replace(/[^a-z0-9]+/g,' ').trim();
+  if(!norm)return '';
+  if(PLAYER_POSITION_ALIASES[norm])return PLAYER_POSITION_ALIASES[norm];
+  return PLAYER_POSITIONS.find(p=>normalizeText(p).replace(/[^a-z0-9]+/g,' ').trim()===norm)||'';
 }
 function parsePasteDate(raw){
   if(isEmptyPasteToken(raw))return '';
@@ -180,24 +217,36 @@ function parsePasteShirtNumber(raw){
   return Number.isInteger(n)&&n>=1&&n<=999?String(n):'';
 }
 function parsePlayerPaste(raw){
-  const cleaned=String(raw??'').replace(/^[\r\n]+|[\r\n]+$/g,'');
+  const cleaned=String(raw??'').replace(/[\u200b-\u200d\ufeff]/g,'').replace(/^[\r\n]+|[\r\n]+$/g,'');
   let rawFields={nome_popular:'',nome_completo:'',posicao:'',data_nascimento:'',nacionalidade:'',valor_mercado:'',numero_camisa:''};
   let photoUrl='';
   if(cleaned.includes('\t')){
     const parts=cleaned.split('\t').map(s=>s.trim());
-    photoUrl=parts.slice(7).map(extractPhotoUrl).find(Boolean)||'';
-    let shirtRaw=parts[6]??'';
+    const firstTok=parts[0]??'';
+    const looksLikeIndex=/^#?\d{1,4}\.?$/.test(firstTok);
+    const hasDateAt4=Boolean(parsePasteDate(parts[4]));
+    const hasDateAt3=Boolean(parsePasteDate(parts[3]));
+    const hasPosAt3=Boolean(matchPlayerPosition(parts[3]));
+    const hasPosAt2=Boolean(matchPlayerPosition(parts[2]));
+    const hasUrlAt8=Boolean(extractPhotoUrl(parts[8]));
+    const hasUrlAt7=Boolean(extractPhotoUrl(parts[7]));
+    const hasLeadingIndex=
+      (looksLikeIndex&&(hasDateAt4||hasPosAt3||hasUrlAt8||(!hasDateAt3&&!hasPosAt2&&!hasUrlAt7&&parts.length>=8)))||
+      (firstTok===''&&(hasDateAt4||hasUrlAt8));
+    const cols=hasLeadingIndex?parts.slice(1):parts;
+    photoUrl=cols.slice(7).map(extractPhotoUrl).find(Boolean)||'';
+    let shirtRaw=cols[6]??'';
     if(!photoUrl){
       const urlInShirt=extractPhotoUrl(shirtRaw);
       if(urlInShirt){photoUrl=urlInShirt;shirtRaw=''}
     }
     rawFields={
-      nome_popular:parts[0]??'',
-      nome_completo:parts[1]??'',
-      posicao:parts[2]??'',
-      data_nascimento:parts[3]??'',
-      nacionalidade:parts[4]??'',
-      valor_mercado:parts[5]??'',
+      nome_popular:cols[0]??'',
+      nome_completo:cols[1]??'',
+      posicao:cols[2]??'',
+      data_nascimento:cols[3]??'',
+      nacionalidade:cols[4]??'',
+      valor_mercado:cols[5]??'',
       numero_camisa:shirtRaw
     };
   }else{
@@ -207,6 +256,9 @@ function parsePlayerPaste(raw){
       photoUrl=extractPhotoUrl(parts[urlIdx]);
       const leftover=parts[urlIdx].replace(photoUrl,'').trim();
       parts=[...parts.slice(0,urlIdx),...(leftover?[leftover]:[]),...parts.slice(urlIdx+1)];
+    }
+    if(parts.length>=2&&/^#?\d{1,4}\.?$/.test(parts[0])&&!/^\d+$/.test(parts[1])){
+      parts=parts.slice(1);
     }
     const dateIdx=parts.findIndex(p=>Boolean(parsePasteDate(p)));
     if(parts.length===7){
@@ -729,7 +781,7 @@ function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedP
     const text=pasteInput.value;
     if(!text.trim()){message('Cole os dados do jogador antes de processar.',true);pasteInput.focus();return}
     if(multi){
-      const lines=splitPlayerPasteLines(text);
+      const lines=splitPlayerPasteLines(text).filter(l=>!isPlayerPasteHeaderLine(l));
       if(!lines.length){message('Cole os dados do jogador antes de processar.',true);pasteInput.focus();return}
       const isBulk=lines.length>1;
       const currentClubId=form.elements.namedItem('clube_id')?.value||'';
@@ -756,8 +808,9 @@ function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedP
       loadCurrentQueueItem({photoSummary,autoSave:true});
       return;
     }
-    const lines=splitPlayerPasteLines(text);
-    const firstLine=lines[0]??text;
+    const lines=splitPlayerPasteLines(text).filter(l=>!isPlayerPasteHeaderLine(l));
+    if(!lines.length){message('Cole os dados do jogador antes de processar.',true);pasteInput.focus();return}
+    const firstLine=lines[0];
     const parsed=parsePlayerPaste(firstLine);
     const singleItem=parsed.photoUrl?{raw:firstLine,parsed,status:'pending',photoUrl:parsed.photoUrl,photoData:undefined,photoPromise:null}:null;
     await applyParsed(parsed,{item:singleItem});
@@ -2440,9 +2493,9 @@ function openPlayerDialog(defaultClubId,onSaved,prefill={}){
     warnEl.innerHTML=warns.map(w=>`<p>${esc(w)}</p>`).join('');
     warnEl.hidden=false;
   };
-  bindPaste(dialog,{get:()=>photo,set:v=>{photo=v}},message);
+  const pasteCtrl=bindPaste(dialog,{get:()=>photo,set:v=>{photo=v}},message);
   const clubCombo=bindCombo(dialog,'clube_id',()=>options('clubes'),syncDialogWarnings,false,{includeAll:false,autoSelectOnBlur:true});
-  bindQuickPlayerPaste(form,{message});
+  bindQuickPlayerPaste(form,{message,onClearImage:()=>pasteCtrl.clear(),onSetImage:v=>pasteCtrl.set(v),onLoadingImage:f=>pasteCtrl.setLoading(f),onFailedPhoto:(u,retry)=>pasteCtrl.setFailed(u,retry),hasImage:()=>Boolean(photo)});
   ['nome_popular','posicao','numero_camisa'].forEach(k=>{
     const el=form.elements.namedItem(k);
     el?.addEventListener('input',syncDialogWarnings);
