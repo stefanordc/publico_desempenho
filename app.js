@@ -788,11 +788,14 @@ function drainBgSaveQueue(){
     });
   }
 }
+let syncingInBackground=false;
 function updateConnectionStatus(){
   const el=$('#status');
   if(!el)return;
   if(pendingBgSaves>0){
     el.textContent=`Supabase · salvando (${pendingBgSaves})…`;
+  }else if(syncingInBackground){
+    el.textContent='Supabase · sincronizando…';
   }else{
     el.textContent=(schemaPending||futureSchemaPending)?'Supabase · migração pendente':'Supabase · conectado';
   }
@@ -838,8 +841,10 @@ function enqueueBackgroundPlayerSave(payload,{queueRef=null,queueIdx=null}={}){
     if(error)throw error;
     if(!row?.id)throw new Error('O banco não retornou o jogador cadastrado.');
     let replaced=false;
+    if(row.imagem!==undefined)cacheImageLocally('jogadores',row.id,row.imagem);
     data.jogadores=data.jogadores.map(p=>{if(p.id===tempId){replaced=true;return row}return p});
     if(!replaced&&!data.jogadores.some(p=>p.id===row.id))data.jogadores=[...data.jogadores,row];
+    scheduleCachePersist(['jogadores']);
     activePlayersView?.refreshTable?.();
   }).catch(e=>{
     data.jogadores=data.jogadores.filter(p=>p.id!==tempId);
@@ -936,11 +941,34 @@ function saveNewPlayerInstant(payload,{auto=false}={}){
   render();
   notify('Jogador salvo!');
 }
-const GAME_PAGE_SIZE=50, CLUB_PAGE_SIZE=20;
-let gamePage=1, clubPage=1, roundCamp='', clubStatsId='', playerClubFilter='', selectedPlayerIds=new Set(), lastSelectedPlayerId=null, clubSort={key:'media',dir:'desc'}, campSort={key:'media',dir:'desc'}, roundSort={key:'rodada',dir:'asc'}, clubPosSort={key:'pos',dir:'asc'}, playerSort={key:'nome_popular',dir:'asc'}, perfSort={key:'p',dir:'desc'};
+const GAME_PAGE_SIZE=50, CLUB_PAGE_SIZE=20, PLAYER_PAGE_SIZE=50;
+let gamePage=1, clubPage=1, playerPage=1, roundCamp='', clubStatsId='', playerClubFilter='', selectedPlayerIds=new Set(), lastSelectedPlayerId=null, clubSort={key:'media',dir:'desc'}, campSort={key:'media',dir:'desc'}, roundSort={key:'rodada',dir:'asc'}, clubPosSort={key:'pos',dir:'asc'}, playerSort={key:'nome_popular',dir:'asc'}, perfSort={key:'p',dir:'desc'};
 let clubList={camp:'',season:'current'}, clubView={camp:'',season:'current'}, clubCardPage=1, scorerSort={key:'gols',dir:'desc'};
 const names={home:['Visão geral','Acompanhe os indicadores da sua base de futebol.'],cadastros:['Cadastros','Gerencie campeonatos, clubes, estádios e jogadores.'],jogos:['Jogos','Consulte indicadores e registre partidas com escalações e gols.'],clubes:['Clubes','Escolha um clube para ver os resultados, a tabela, o elenco e o público.'],analise:['Análise de público','Compare clubes, campeonatos e rodadas.'],desempenho:['Desempenho','Classificação e indicadores de cada clube.']};
-const get=(t,id)=>data[t].find(x=>x.id===id), name=(t,id)=>get(t,id)?.nome??'—', playerName=id=>get('jogadores',id)?.nome_popular??'—', date=v=>v?v.split('-').reverse().join('/'):'—', img=x=>x?.imagem&&/^(?:data:image\/(?:png|jpeg|webp);base64,|https?:\/\/)/i.test(x.imagem)?`<img src="${esc(x.imagem)}" alt="" referrerpolicy="no-referrer">`:'';
+const tableIndexCache=new Map();
+function get(t,id){
+  if(!id)return undefined;
+  const arr=data[t];
+  if(!arr)return undefined;
+  let entry=tableIndexCache.get(t);
+  if(!entry||entry.arr!==arr||entry.len!==arr.length){
+    const map=new Map();
+    for(let i=0;i<arr.length;i++)map.set(arr[i].id,arr[i]);
+    entry={arr,len:arr.length,map};
+    tableIndexCache.set(t,entry);
+  }
+  return entry.map.get(id);
+}
+const name=(t,id)=>get(t,id)?.nome??'—', playerName=id=>get('jogadores',id)?.nome_popular??'—', date=v=>v?v.split('-').reverse().join('/'):'—';
+function isValidImageSrc(v){return Boolean(v&&/^(?:data:image\/(?:png|jpeg|webp);base64,|https?:\/\/)/i.test(v))}
+function img(x){return isValidImageSrc(x?.imagem)?`<img src="${esc(x.imagem)}" alt="" referrerpolicy="no-referrer">`:''}
+function lazyImg(x,tableName){
+  if(!x)return '';
+  const src=x.imagem!==undefined?x.imagem:imageCache.get(`${tableName}:${x.id}`);
+  if(isValidImageSrc(src))return `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer">`;
+  if(hasImageLoaded(tableName,x.id))return '';
+  return `<span class="lazy-img-slot" data-lazy-img="${esc(tableName)}:${esc(x.id)}" aria-hidden="true"></span>`;
+}
 function dateTime(v){if(!v)return '—';const d=new Date(v);if(Number.isNaN(d.getTime()))return '—';return d.toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).replace(', ',' ')}
 let toastTimer=null;
 function showToast(m,error=false){
@@ -1165,35 +1193,316 @@ function schemaNoticeMessage(){
   if(futureSchemaPending)msgs.push('Execute o arquivo migration_jogos_futuros_fases.sql no SQL Editor do Supabase para habilitar formatos/fases de campeonatos, jogos futuros e jogos adiados.');
   return msgs.join('\n');
 }
-const tablePageSizes={jogadores:120,estadios:100};
+const LAZY_IMAGE_TABLES=new Set(['jogadores','estadios']);
+const TABLE_FETCH_CONFIG={
+  jogadores:{select:'id,user_id,nome_popular,nome_completo,posicao,data_nascimento,nacionalidade,valor_mercado,clube_id,numero_camisa,created_at',pageSize:1000},
+  estadios:{select:'id,user_id,nome,pais,clube_id,capacidade',pageSize:1000},
+  jogo_jogadores:{select:'id,jogo_id,clube_id,jogador_id,lado,tipo,substituido,ordem',pageSize:1000},
+  jogo_gols:{select:'id,jogo_id,clube_id,jogador_id,lado,gols',pageSize:1000}
+};
+const IDB_NAME='pd-cache-v1', IDB_VERSION=1;
+let idbPromise=null;
+function openCacheDb(){
+  if(typeof indexedDB==='undefined')return Promise.resolve(null);
+  if(idbPromise)return idbPromise;
+  idbPromise=new Promise(resolve=>{
+    try{
+      const req=indexedDB.open(IDB_NAME,IDB_VERSION);
+      req.onupgradeneeded=()=>{
+        const dbInst=req.result;
+        if(!dbInst.objectStoreNames.contains('tables'))dbInst.createObjectStore('tables');
+        if(!dbInst.objectStoreNames.contains('images'))dbInst.createObjectStore('images');
+      };
+      req.onsuccess=()=>resolve(req.result);
+      req.onerror=()=>resolve(null);
+    }catch{resolve(null)}
+  });
+  return idbPromise;
+}
+async function idbReadAllTables(){
+  const dbInst=await openCacheDb();
+  if(!dbInst)return null;
+  return new Promise(resolve=>{
+    try{
+      const tx=dbInst.transaction('tables','readonly');
+      const store=tx.objectStore('tables');
+      const out={};
+      let foundAny=false;
+      for(const t of tables){
+        const r=store.get(t);
+        r.onsuccess=()=>{
+          if(Array.isArray(r.result)){out[t]=r.result;if(r.result.length)foundAny=true}
+          else out[t]=[];
+        };
+      }
+      tx.oncomplete=()=>resolve(foundAny?out:null);
+      tx.onerror=()=>resolve(null);
+      tx.onabort=()=>resolve(null);
+    }catch{resolve(null)}
+  });
+}
+function stripLazyImageForCache(t,rows){
+  if(!LAZY_IMAGE_TABLES.has(t))return rows.filter(r=>!r._pending);
+  return rows.filter(r=>!r._pending).map(r=>{
+    if(!Object.prototype.hasOwnProperty.call(r,'imagem'))return r;
+    const {imagem,...rest}=r;
+    return rest;
+  });
+}
+let cachePersistTimer=null;
+const pendingCacheTables=new Set();
+function scheduleCachePersist(tableNames=tables){
+  for(const t of tableNames)if(tables.includes(t))pendingCacheTables.add(t);
+  if(cachePersistTimer)return;
+  cachePersistTimer=setTimeout(async()=>{
+    cachePersistTimer=null;
+    const list=[...pendingCacheTables];
+    pendingCacheTables.clear();
+    if(!list.length)return;
+    const dbInst=await openCacheDb();
+    if(!dbInst)return;
+    try{
+      const tx=dbInst.transaction('tables','readwrite');
+      const store=tx.objectStore('tables');
+      for(const t of list){
+        store.put(stripLazyImageForCache(t,data[t]||[]),t);
+      }
+    }catch{}
+  },160);
+}
+async function idbGetImages(tableName,ids){
+  const result=new Map();
+  const dbInst=await openCacheDb();
+  if(!dbInst||!ids.length)return result;
+  return new Promise(resolve=>{
+    try{
+      const tx=dbInst.transaction('images','readonly');
+      const store=tx.objectStore('images');
+      for(const id of ids){
+        const key=`${tableName}:${id}`;
+        const r=store.get(key);
+        r.onsuccess=()=>{
+          if(r.result!==undefined)result.set(id,r.result);
+        };
+      }
+      tx.oncomplete=()=>resolve(result);
+      tx.onerror=()=>resolve(result);
+      tx.onabort=()=>resolve(result);
+    }catch{resolve(result)}
+  });
+}
+async function idbPutImages(entries){
+  if(!entries.length)return;
+  const dbInst=await openCacheDb();
+  if(!dbInst)return;
+  try{
+    const tx=dbInst.transaction('images','readwrite');
+    const store=tx.objectStore('images');
+    for(const [key,val] of entries)store.put(val??null,key);
+  }catch{}
+}
+async function idbDeleteImages(tableName,ids){
+  if(!ids.length)return;
+  const dbInst=await openCacheDb();
+  if(!dbInst)return;
+  try{
+    const tx=dbInst.transaction('images','readwrite');
+    const store=tx.objectStore('images');
+    for(const id of ids)store.delete(`${tableName}:${id}`);
+  }catch{}
+}
+
+const imageCache=new Map();
+const inFlightImagePromises=new Map();
+function hasImageLoaded(tableName,id){return imageCache.has(`${tableName}:${id}`)}
+function cacheImageLocally(tableName,id,imgVal){
+  if(!LAZY_IMAGE_TABLES.has(tableName)||!id||String(id).startsWith('temp-'))return;
+  const normalized=imgVal??null;
+  const key=`${tableName}:${id}`;
+  imageCache.set(key,normalized);
+  const rec=get(tableName,id);
+  if(rec)rec.imagem=normalized;
+  idbPutImages([[key,normalized]]);
+}
+function hydrateLazyImages(tableName,ids){
+  if(!content||!ids.length)return;
+  for(const id of ids){
+    const key=`${tableName}:${id}`;
+    const src=imageCache.get(key);
+    const valid=isValidImageSrc(src);
+    content.querySelectorAll(`[data-lazy-img="${CSS.escape(key)}"]`).forEach(slot=>{
+      if(valid){
+        const el=document.createElement('img');
+        el.src=src;el.alt='';el.referrerPolicy='no-referrer';
+        slot.replaceWith(el);
+      }else{
+        slot.remove();
+      }
+    });
+    if(tableName==='jogadores'&&valid){
+      content.querySelectorAll(`[data-lazy-avatar="${CSS.escape(id)}"]`).forEach(slot=>{
+        slot.classList.remove('is-initials');
+        slot.removeAttribute('aria-hidden');
+        slot.removeAttribute('data-lazy-avatar');
+        slot.innerHTML=`<img src="${esc(src)}" alt="" referrerpolicy="no-referrer">`;
+      });
+      content.querySelectorAll(`[data-lazy-player-cell="${CSS.escape(id)}"]`).forEach(slot=>{
+        const el=document.createElement('img');
+        el.src=src;el.alt='';el.referrerPolicy='no-referrer';
+        slot.replaceWith(el);
+      });
+    }
+  }
+}
+async function ensureImagesLoaded(tableName,ids){
+  if(!LAZY_IMAGE_TABLES.has(tableName))return;
+  const unique=[...new Set((ids||[]).filter(id=>id&&!String(id).startsWith('temp-')&&!imageCache.has(`${tableName}:${id}`)))];
+  if(!unique.length)return;
+  const waitPromises=[];
+  const toResolve=[];
+  for(const id of unique){
+    const key=`${tableName}:${id}`;
+    if(inFlightImagePromises.has(key))waitPromises.push(inFlightImagePromises.get(key));
+    else toResolve.push(id);
+  }
+  if(toResolve.length){
+    const batchPromise=(async()=>{
+      const cached=await idbGetImages(tableName,toResolve);
+      const fromIdbIds=[];
+      const missing=[];
+      for(const id of toResolve){
+        if(cached.has(id)){
+          const val=cached.get(id)??null;
+          imageCache.set(`${tableName}:${id}`,val);
+          const rec=get(tableName,id);
+          if(rec)rec.imagem=val;
+          fromIdbIds.push(id);
+        }else{
+          missing.push(id);
+        }
+      }
+      if(fromIdbIds.length)hydrateLazyImages(tableName,fromIdbIds);
+      const chunkSize=40;
+      for(let i=0;i<missing.length;i+=chunkSize){
+        const chunk=missing.slice(i,i+chunkSize);
+        try{
+          const {data:rows,error}=await db.from(tableName).select('id,imagem').in('id',chunk);
+          if(error)continue;
+          const byId=new Map((rows||[]).map(r=>[r.id,r.imagem??null]));
+          const toStore=[];
+          for(const id of chunk){
+            const val=byId.has(id)?byId.get(id):null;
+            const key=`${tableName}:${id}`;
+            imageCache.set(key,val);
+            const rec=get(tableName,id);
+            if(rec)rec.imagem=val;
+            toStore.push([key,val]);
+          }
+          idbPutImages(toStore);
+          hydrateLazyImages(tableName,chunk);
+        }catch{}
+      }
+    })();
+    for(const id of toResolve)inFlightImagePromises.set(`${tableName}:${id}`,batchPromise);
+    batchPromise.finally(()=>{for(const id of toResolve)inFlightImagePromises.delete(`${tableName}:${id}`)});
+    waitPromises.push(batchPromise);
+  }
+  if(waitPromises.length)await Promise.all(waitPromises);
+}
+function ensureClubPlayerImages(clubId){
+  if(!clubId)return Promise.resolve();
+  const ids=(data.jogadores||[]).filter(p=>p.clube_id===clubId&&!p._pending).map(p=>p.id);
+  return ensureImagesLoaded('jogadores',ids);
+}
+
+async function fetchTableFast(t){
+  const cfg=TABLE_FETCH_CONFIG[t]||{select:'*',pageSize:1000};
+  let sel=cfg.select;
+  let pageSize=cfg.pageSize||1000;
+  let firstRows=null, totalCount=null;
+  while(true){
+    const {data:r,error,count}=await db.from(t).select(sel,{count:'exact'}).order('id').range(0,pageSize-1);
+    if(error){
+      if(extendedTables.includes(t)&&isMissingTableError(error)){schemaPending=true;return []}
+      if(futureTables.includes(t)&&isMissingTableError(error)){futureSchemaPending=true;return []}
+      if(sel!=='*'&&isMissingColumnError(error)){sel='*';continue}
+      if(error.code==='57014'&&pageSize>50){pageSize=Math.max(50,Math.floor(pageSize/2));continue}
+      throw error;
+    }
+    firstRows=r||[];
+    totalCount=typeof count==='number'?count:null;
+    break;
+  }
+  if(firstRows.length<pageSize||(totalCount!==null&&firstRows.length>=totalCount)){
+    return firstRows;
+  }
+  const actualStep=firstRows.length;
+  if(totalCount!==null&&totalCount>firstRows.length){
+    const offsets=[];
+    for(let off=firstRows.length;off<totalCount;off+=actualStep)offsets.push(off);
+    const pages=new Array(offsets.length);
+    const concurrency=6;
+    let cursor=0;
+    const worker=async()=>{
+      while(cursor<offsets.length){
+        const idx=cursor++;
+        const start=offsets[idx];
+        const {data:r,error}=await db.from(t).select(sel).order('id').range(start,start+actualStep-1);
+        if(error)throw error;
+        pages[idx]=r||[];
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(concurrency,offsets.length)},worker));
+    const all=firstRows.slice();
+    for(const pg of pages)if(pg?.length)all.push(...pg);
+    return all;
+  }
+  const rows=firstRows.slice();
+  let start=firstRows.length;
+  while(true){
+    const {data:r,error}=await db.from(t).select(sel).order('id').range(start,start+actualStep-1);
+    if(error)throw error;
+    if(!r?.length)break;
+    rows.push(...r);
+    if(r.length<actualStep)break;
+    start+=r.length;
+  }
+  return rows;
+}
+function dataFingerprint(){
+  return tables.map(t=>{
+    const arr=data[t]||[];
+    const last=arr.length?arr[arr.length-1]:null;
+    return `${t}:${arr.length}:${last?.id||''}:${last?.adiado??''}:${last?.formato??''}`;
+  }).join('|');
+}
+function isUserEditingForm(){
+  if(jogosView==='form'||edit!==null||futureStaging!==null||playerQueue?.items?.length)return true;
+  if(document.querySelector('dialog[open]'))return true;
+  const active=document.activeElement;
+  if(active&&content&&content.contains(active)&&/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)){
+    const inForm=active.closest('form');
+    if(inForm&&active.value)return true;
+  }
+  return false;
+}
 async function load(){
   schemaPending=false;
   futureSchemaPending=false;
-  const result=await Promise.all(tables.map(async t=>{
-    let rows=[],start=0,pageSize=tablePageSizes[t]||500;
-    while(true){
-      let {data:r,error}=await db.from(t).select('*').order('id').range(start,start+pageSize-1);
-      if(error){
-        if(extendedTables.includes(t)&&isMissingTableError(error)){schemaPending=true;return [t,[]]}
-        if(futureTables.includes(t)&&isMissingTableError(error)){futureSchemaPending=true;return [t,[]]}
-        if(error.code==='57014'&&pageSize>25){
-          pageSize=Math.max(25,Math.floor(pageSize/2));
-          continue;
-        }
-        throw error;
-      }
-      rows.push(...r);
-      if(r.length<pageSize)break;
-      start+=r.length;
-    }
-    return [t,rows];
-  }));
+  const result=await Promise.all(tables.map(async t=>[t,await fetchTableFast(t)]));
   const pendingPlayers=(data.jogadores||[]).filter(p=>p._pending);
   const pendingGames=(data.jogos||[]).filter(g=>g._pending);
   const pendingGameIds=new Set(pendingGames.map(g=>g.id));
   const pendingLineups=(data.jogo_jogadores||[]).filter(r=>r._pending||pendingGameIds.has(r.jogo_id));
   const pendingGoals=(data.jogo_gols||[]).filter(r=>r._pending||pendingGameIds.has(r.jogo_id));
   data=Object.fromEntries(result);
+  for(const t of LAZY_IMAGE_TABLES){
+    for(const row of data[t]||[]){
+      const key=`${t}:${row.id}`;
+      if(row.imagem!==undefined)imageCache.set(key,row.imagem??null);
+      else if(imageCache.has(key))row.imagem=imageCache.get(key);
+    }
+  }
   if(pendingPlayers.length)data.jogadores=[...data.jogadores,...pendingPlayers];
   if(pendingGames.length){
     const byId=new Map(pendingGames.map(g=>[g.id,g]));
@@ -1201,35 +1510,61 @@ async function load(){
     data.jogo_jogadores=[...data.jogo_jogadores.filter(r=>!pendingGameIds.has(r.jogo_id)),...pendingLineups];
     data.jogo_gols=[...data.jogo_gols.filter(r=>!pendingGameIds.has(r.jogo_id)),...pendingGoals];
   }
+  scheduleCachePersist(tables);
   updateConnectionStatus();
   renderPositionConflicts();
 }
+async function ensureAuthSession(){
+  let {data:d,error}=await db.auth.getSession();
+  if(error)throw error;
+  if(!d.session){
+    const result=await db.auth.signInAnonymously();
+    if(result.error)throw result.error;
+    d=result.data;
+  }
+  if(!d.session)throw new Error('Não foi possível iniciar a sessão automática.');
+  user=d.session.user;
+  return user;
+}
 async function start(){
   $('#app').hidden=false;
-  $('#status').textContent='Conectando…';
-  content.innerHTML='<div class="panel"><p>Conectando ao Supabase…</p></div>';
-  document.querySelectorAll('nav button').forEach(b=>b.disabled=true);
-  try {
-    let {data:d,error}=await db.auth.getSession();
-    if(error)throw error;
-    if(!d.session){
-      const result=await db.auth.signInAnonymously();
-      if(result.error)throw result.error;
-      d=result.data;
-    }
-    if(!d.session)throw new Error('Não foi possível iniciar a sessão automática.');
-    user=d.session.user;
-    await load();
+  const cached=await idbReadAllTables();
+  let bootedFromCache=false;
+  if(cached){
+    data=cached;
+    bootedFromCache=true;
+    syncingInBackground=true;
     applyRouteFromUrl();
-    const noticeMsg=schemaNoticeMessage();
-    notify(noticeMsg,Boolean(noticeMsg));
+    updateConnectionStatus();
     render({replaceUrl:true});
     document.querySelectorAll('nav button').forEach(b=>b.disabled=false);
-  } catch(e){
+  }else{
+    $('#status').textContent='Conectando…';
+    content.innerHTML='<div class="panel"><p>Carregando dados…</p></div>';
+    document.querySelectorAll('nav button').forEach(b=>b.disabled=true);
+  }
+  try{
+    const beforeFp=bootedFromCache?dataFingerprint():'';
+    await Promise.all([ensureAuthSession(),load()]);
+    syncingInBackground=false;
+    updateConnectionStatus();
+    const noticeMsg=schemaNoticeMessage();
+    if(noticeMsg)notify(noticeMsg,true);
+    if(!bootedFromCache){
+      applyRouteFromUrl();
+      render({replaceUrl:true});
+      document.querySelectorAll('nav button').forEach(b=>b.disabled=false);
+    }else if(dataFingerprint()!==beforeFp&&!isUserEditingForm()){
+      render({replaceUrl:true});
+    }
+  }catch(e){
+    syncingInBackground=false;
     $('#status').textContent='Falha na conexão';
     notify(e.message||'Não foi possível conectar ao banco.',true);
-    content.innerHTML='<div class="panel"><h2>Conexão não iniciada</h2><p>Se o acesso anônimo estiver desativado, habilite Anonymous Sign-Ins em Authentication no painel Supabase. Depois tente novamente.</p><div class="actions"><button id="retry-connection">Tentar novamente</button></div></div>';
-    $('#retry-connection').onclick=start;
+    if(!bootedFromCache){
+      content.innerHTML='<div class="panel"><h2>Conexão não iniciada</h2><p>Se o acesso anônimo estiver desativado, habilite Anonymous Sign-Ins em Authentication no painel Supabase. Depois tente novamente.</p><div class="actions"><button id="retry-connection">Tentar novamente</button></div></div>';
+      $('#retry-connection').onclick=start;
+    }
   }
 }
 start();
@@ -1343,7 +1678,8 @@ function playerAvatarMarkup(p){
   const pic=img(p);
   if(pic)return `<span class="lineup-avatar">${pic}</span>`;
   const initials=String(p.nome_popular||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase()||'?';
-  return `<span class="lineup-avatar is-initials" aria-hidden="true">${esc(initials)}</span>`;
+  const lazyAttr=!p._pending&&!hasImageLoaded('jogadores',p.id)?` data-lazy-avatar="${esc(p.id)}"`:'';
+  return `<span class="lineup-avatar is-initials"${lazyAttr} aria-hidden="true">${esc(initials)}</span>`;
 }
 function playerShirtMarkup(p){
   const hasNum=p&&p.numero_camisa!=null&&p.numero_camisa!=='';
@@ -1949,7 +2285,10 @@ function openStadiumDialog(homeId,campId,onSaved){
       if(error)throw error;if(!row?.id)throw new Error('O banco não retornou o estádio cadastrado.');
       insertedId=row.id;
       await syncStadiumClubsInDb(row.id,clubIds,false);
-      data.estadios=[...data.estadios.filter(s=>s.id!==row.id),row];saved=row;dialog.close();
+      if(row.imagem!==undefined)cacheImageLocally('estadios',row.id,row.imagem);
+      data.estadios=[...data.estadios.filter(s=>s.id!==row.id),row];
+      scheduleCachePersist(['estadios','estadio_clubes']);
+      saved=row;dialog.close();
     }catch(error){
       if(insertedId){try{await db.from('estadios').delete().eq('id',insertedId)}catch{}}
       message(error.code==='23505'?'Esse estádio já está cadastrado para o clube.':error.message||'Não foi possível salvar o estádio.',true);
@@ -2090,7 +2429,9 @@ function openPlayerDialog(defaultClubId,onSaved,prefill={}){
       const {data:row,error}=await db.from('jogadores').insert(payload).select('*').single();
       if(error)throw error;
       if(!row?.id)throw new Error('O banco não retornou o jogador cadastrado.');
+      if(row.imagem!==undefined)cacheImageLocally('jogadores',row.id,row.imagem);
       data.jogadores=[...data.jogadores.filter(p=>p.id!==row.id),row];
+      scheduleCachePersist(['jogadores']);
       saved=row;
       dialog.close();
     }catch(error){
@@ -2285,6 +2626,7 @@ function openBulkPlayerEditDialog(selectedIds,onSaved){
       }
       const byId=new Map(updatedRows.map(r=>[r.id,r]));
       data.jogadores=data.jogadores.map(p=>byId.get(p.id)||p);
+      scheduleCachePersist(['jogadores']);
       result={updatedIds:validIds,updatedCount:validIds.length,skippedDups,updatePayload};
       dialog.close();
     }catch(err){
@@ -2339,7 +2681,9 @@ async function save(t,payload,extra=null){
     if(prevCapacity!=null&&row?.capacidade!==prevCapacity)capacityChangedId=row.id;
     edit=null;image=null;
     if(row?.id){
+      if(LAZY_IMAGE_TABLES.has(t)&&row.imagem!==undefined)cacheImageLocally(t,row.id,row.imagem);
       data[t]=wasEdit?data[t].map(r=>r.id===row.id?row:r):[...data[t].filter(r=>r.id!==row.id),row];
+      scheduleCachePersist(t==='estadios'?['estadios','estadio_clubes']:t==='campeonatos'?['campeonatos','campeonato_fases']:[t]);
     }else{
       await load();
     }
@@ -2374,6 +2718,7 @@ async function syncStadiumCapacity(stadiumId){
     if(error)throw error;
     const byId=new Map(rows.map(r=>[r.id,r]));
     data.jogos=data.jogos.map(j=>byId.get(j.id)||j);
+    scheduleCachePersist(['jogos']);
     render();
     notify(`${rows.length} jogo(s) atualizado(s).`);
   }catch(e){notify('Não foi possível atualizar os jogos. '+e.message,true)}
@@ -2392,6 +2737,7 @@ function openOccupancyDialog(gameId){
       const {data:row,error}=await db.from('jogos').update({ocupacao_manual:value}).eq('id',gameId).select('*').single();
       if(error)throw error;
       data.jogos=data.jogos.map(j=>j.id===row.id?row:j);
+      scheduleCachePersist(['jogos']);
       dialog.close();
       render();
       notify(value===null?'Taxa voltou ao cálculo automático.':'Taxa de ocupação atualizada.');
@@ -2421,18 +2767,27 @@ function applyLocalDelete(t,ids){
   const idSet=new Set(ids);
   if(!idSet.size)return;
   data[t]=(data[t]||[]).filter(r=>!idSet.has(r.id));
+  if(LAZY_IMAGE_TABLES.has(t)){
+    for(const id of idSet)imageCache.delete(`${t}:${id}`);
+    idbDeleteImages(t,[...idSet]);
+  }
+  const touched=[t];
   if(t==='estadios'){
     data.estadio_clubes=(data.estadio_clubes||[]).filter(r=>!idSet.has(r.estadio_id));
+    touched.push('estadio_clubes');
   }else if(t==='campeonatos'){
     data.campeonato_fases=(data.campeonato_fases||[]).filter(r=>!idSet.has(r.campeonato_id));
     data.jogos_futuros=(data.jogos_futuros||[]).filter(r=>!idSet.has(r.campeonato_id));
+    touched.push('campeonato_fases','jogos_futuros');
   }else if(t==='jogos'){
     data.jogo_jogadores=(data.jogo_jogadores||[]).filter(r=>!idSet.has(r.jogo_id));
     data.jogo_gols=(data.jogo_gols||[]).filter(r=>!idSet.has(r.jogo_id));
+    touched.push('jogo_jogadores','jogo_gols');
   }else if(t==='jogadores'){
     for(const id of idSet)selectedPlayerIds.delete(id);
     if(lastSelectedPlayerId&&idSet.has(lastSelectedPlayerId))lastSelectedPlayerId=null;
   }
+  scheduleCachePersist(touched);
 }
 function describeRecordForDelete(t,item){
   if(!item)return {title:'Excluir registro',label:'este registro',detail:''};
@@ -2732,7 +3087,17 @@ function cadastros(){
     const form=p.querySelector('form'), valueInput=form.elements.namedItem('valor_mercado'), posSelect=form.elements.namedItem('posicao');
     valueInput.addEventListener('input',()=>formatMarketValueInput(valueInput));
     let quickPaste=null;
-    const pasteCtrl=bindPaste(p,undefined,notify,{onManualChange:()=>quickPaste?.cancelAutoPhoto?.()});
+    let manualImageTouched=false;
+    const pasteCtrl=bindPaste(p,undefined,notify,{onManualChange:()=>{manualImageTouched=true;quickPaste?.cancelAutoPhoto?.()}});
+    if(edit&&!hasImageLoaded('jogadores',edit)){
+      const editTarget=edit;
+      pasteCtrl.setLoading(true);
+      ensureImagesLoaded('jogadores',[editTarget]).then(()=>{
+        if(!form.isConnected||edit!==editTarget||manualImageTouched)return;
+        image=imageCache.get(`jogadores:${editTarget}`)??null;
+        pasteCtrl.set(image);
+      });
+    }
     const clubCombo=bindCombo(p,'clube_id',()=>options('clubes'),()=>{},false,{includeAll:false,autoSelectOnBlur:true});
     quickPaste=bindQuickPlayerPaste(form,{multi:!edit,isPosPinned:()=>Boolean(canPinPlayer&&pins.jogadores_posicao),getPinnedPos:()=>canPinPlayer?(pins.jogadores_posicao||''):'',onClearImage:()=>pasteCtrl.clear(),onSetImage:v=>pasteCtrl.set(v),onLoadingImage:f=>pasteCtrl.setLoading(f),onFailedPhoto:(u,retry)=>pasteCtrl.setFailed(u,retry),hasImage:()=>Boolean(image),onAutoSave:payload=>saveNewPlayerInstant(payload,{auto:true})});
     if(canPinPlayer){
@@ -2811,7 +3176,8 @@ function cadastros(){
       const shirtNum=shirtRaw===''?null:Number(shirtRaw);
       const posicao=(canPinPlayer&&pins.jogadores_posicao)?pins.jogadores_posicao:f.posicao;
       const clubeId=f.clube_id||null;
-      const payload={nome_popular:f.nome_popular.trim(),nome_completo:f.nome_completo.trim()||null,posicao,data_nascimento:f.data_nascimento||null,nacionalidade:f.nacionalidade.trim()||null,valor_mercado:valorNum,clube_id:clubeId,numero_camisa:shirtNum,imagem:image};
+      const payload={nome_popular:f.nome_popular.trim(),nome_completo:f.nome_completo.trim()||null,posicao,data_nascimento:f.data_nascimento||null,nacionalidade:f.nacionalidade.trim()||null,valor_mercado:valorNum,clube_id:clubeId,numero_camisa:shirtNum};
+      if(!edit||manualImageTouched||hasImageLoaded('jogadores',edit))payload.imagem=image;
       if(!payload.nome_popular||!PLAYER_POSITIONS.includes(payload.posicao))return notify('Preencha nome popular e posição.',true);
       if(valorNum!==null&&(!Number.isInteger(valorNum)||valorNum<0))return notify('Informe um valor de mercado válido em euros.',true);
       if(!clubeId||!get('clubes',clubeId)){clubCombo.input.focus();return notify('Selecione um clube cadastrado.',true)}
@@ -2874,6 +3240,7 @@ function cadastros(){
           if(error)throw error;
           const byId=new Map((updated||[]).map(r=>[r.id,r]));
           data.jogadores=data.jogadores.map(p=>byId.get(p.id)||p);
+      scheduleCachePersist(['jogadores']);
           renderNoClubPanel();
           renderPlayersTable();
           const clubLabel=name('clubes',clubId);
@@ -3002,7 +3369,7 @@ function cadastros(){
             selectable
               ? `<label class="table-check"><input type="checkbox" data-select-player="${esc(j.id)}" ${selected?'checked':''} aria-label="Selecionar ${esc(j.nome_popular)}"></label>`
               : '<label class="table-check"><input type="checkbox" disabled aria-label="Aguardando salvamento"></label>',
-            img(j)+esc(j.nome_popular),
+            lazyImg(j,'jogadores')+esc(j.nome_popular),
             esc(j.posicao||'—'),
             date(j.data_nascimento),
             esc(j.nacionalidade||'—'),
@@ -3014,16 +3381,26 @@ function cadastros(){
           ]
         };
       });
-      const {panel:tp,sorted}=sortableTable({
+      const {panel:tp,sorted,pageInfo}=sortableTable({
         id:'players-table',
         columns:playerCols,
         rows,
         sort:playerSort,
-        onSort:next=>{playerSort=next;renderPlayersTable()}
+        onSort:next=>{playerSort=next;playerPage=1;renderPlayersTable()},
+        pagination:{
+          page:playerPage,
+          pageSize:PLAYER_PAGE_SIZE,
+          itemLabel:'jogadores',
+          ariaLabel:'Paginação de jogadores',
+          onPageChange:next=>{playerPage=next;renderPlayersTable()}
+        }
       });
+      if(pageInfo)playerPage=pageInfo.current;
       if(prev)prev.replaceWith(tp);
       bindActions(tp,'jogadores');
-      const orderedSelectableIds=sorted.filter(r=>r.selectable).map(r=>r.id);
+      const visibleSlice=pageInfo?sorted.slice(pageInfo.start,pageInfo.end):sorted;
+      ensureImagesLoaded('jogadores',visibleSlice.map(r=>r.id));
+      const orderedSelectableIds=visibleSlice.filter(r=>r.selectable).map(r=>r.id);
       const headChk=tp.querySelector('[data-select-all-players]');
       const rowChks=[...tp.querySelectorAll('[data-select-player]')];
       const syncSelectionUI=()=>{
@@ -3126,8 +3503,8 @@ function cadastros(){
         (form.querySelector('[data-quick-paste]')||form.elements.namedItem('nome_popular'))?.focus();
       }
     };
-    const filterClubCombo=bindCombo(filterBar,'player_filter_club',clubs,v=>{playerClubFilter=v;renderPlayersTable()},true);
-    filterBar.querySelector('#clear-player-filter').onclick=()=>{playerClubFilter='';filterClubCombo.clear(false);renderPlayersTable()};
+    const filterClubCombo=bindCombo(filterBar,'player_filter_club',clubs,v=>{playerClubFilter=v;playerPage=1;renderPlayersTable()},true);
+    filterBar.querySelector('#clear-player-filter').onclick=()=>{playerClubFilter='';playerPage=1;filterClubCombo.clear(false);renderPlayersTable()};
     renderPlayersTable();
     return;
   }
@@ -3169,7 +3546,17 @@ function cadastros(){
   `:'';
   const p=panel(`<h2>${edit?'Editar':'Novo cadastro'}</h2><form><div class="formgrid">${field('Nome','nome',x.nome)}${paisMarkup}${stadium?field('Capacidade','capacidade',x.capacidade,'number','min="1" step="1"')+stadiumClubsField('stadium_club_pick'):''}</div>${campFormatMarkup}<p>${label}</p><div class="paste" tabindex="0" role="group" aria-label="Cole a imagem"></div><div class="actions"><button type="submit">Salvar</button><button type="button" class="secondary" data-clear-image>Remover imagem</button>${edit?'<button type="button" class="secondary" data-cancel>Cancelar</button>':''}</div></form>`);
   const form=p.querySelector('form'), paisInput=form.elements.namedItem('pais');
-  bindPaste(p);
+  let manualEntityImageTouched=false;
+  const entityPasteCtrl=bindPaste(p,undefined,notify,{onManualChange:()=>{manualEntityImageTouched=true}});
+  if(stadium&&edit&&!hasImageLoaded('estadios',edit)){
+    const editTarget=edit;
+    entityPasteCtrl.setLoading(true);
+    ensureImagesLoaded('estadios',[editTarget]).then(()=>{
+      if(!form.isConnected||edit!==editTarget||manualEntityImageTouched)return;
+      image=imageCache.get(`estadios:${editTarget}`)??null;
+      entityPasteCtrl.set(image);
+    });
+  }
   const stadiumPicker=stadium?bindStadiumClubsPicker(p,paisInput,stadiumInitialClubIds,'stadium_club_pick'):null;
   let campFormatCtrl=null;
   if(camp){
@@ -3413,7 +3800,9 @@ function cadastros(){
       if(clubIds.some(id=>!validIds.has(id)))return notify('Todos os clubes selecionados precisam pertencer ao país informado.',true);
       const cap=Number(f.capacidade);
       if(!Number.isInteger(cap)||cap<1)return notify('Informe uma capacidade válida.',true);
-      return save('estadios',{nome:f.nome,pais:f.pais,clube_id:clubIds[0],capacidade:cap,imagem:image},{clubIds});
+      const stadiumPayload={nome:f.nome,pais:f.pais,clube_id:clubIds[0],capacidade:cap};
+      if(!edit||manualEntityImageTouched||hasImageLoaded('estadios',edit))stadiumPayload.imagem=image;
+      return save('estadios',stadiumPayload,{clubIds});
     }
     if(camp){
       const formato=campFormatCtrl.getFormat();
@@ -3423,9 +3812,10 @@ function cadastros(){
     }
     save(reg,{nome:f.nome,pais:f.pais,imagem:image});
   };
-  const rows=data[reg].slice().sort((a,b)=>a.nome.localeCompare(b.nome,'pt-BR')).map(x=>[img(x)+esc(x.nome),esc(x.pais),...(camp?[`<span class="format-pill ${x.formato?'is-'+esc(x.formato):''}">${esc(campFormatLabel(x))}</span>`]:[]),...(stadium?[esc(stadiumClubsLabel(x)),fmt(x.capacidade)]:[]),(stadium&&outdatedGames(x).length?`<button type="button" data-sync-capacity="${esc(x.id)}">Atualizar jogos (${fmt(outdatedGames(x).length)})</button> `:'')+actions(x)]);
+  const rows=data[reg].slice().sort((a,b)=>a.nome.localeCompare(b.nome,'pt-BR')).map(x=>[(stadium?lazyImg(x,'estadios'):img(x))+esc(x.nome),esc(x.pais),...(camp?[`<span class="format-pill ${x.formato?'is-'+esc(x.formato):''}">${esc(campFormatLabel(x))}</span>`]:[]),...(stadium?[esc(stadiumClubsLabel(x)),fmt(x.capacidade)]:[]),(stadium&&outdatedGames(x).length?`<button type="button" data-sync-capacity="${esc(x.id)}">Atualizar jogos (${fmt(outdatedGames(x).length)})</button> `:'')+actions(x)]);
   const list=table(['Nome','País',...(camp?['Formato']:[]),...(stadium?['Clubes mandantes','Capacidade']:[]),'Ações'],rows);
   bindActions(list,reg);
+  if(stadium)ensureImagesLoaded('estadios',data.estadios.map(s=>s.id));
   list.querySelectorAll('[data-sync-capacity]').forEach(b=>b.onclick=()=>syncStadiumCapacity(b.dataset.syncCapacity));
 }
 function campFormatLabel(camp){
@@ -3793,6 +4183,7 @@ async function toggleGamePostponed(source,id,nextAdiado){
     const {data:row,error}=await db.from(tableName).update({adiado:Boolean(nextAdiado)}).eq('id',id).select('*').single();
     if(error)throw error;
     data[tableName]=data[tableName].map(r=>r.id===id?(row||{...r,adiado:Boolean(nextAdiado)}):r);
+    scheduleCachePersist([tableName]);
     render();
     notify(nextAdiado?'Jogo movido para Jogos Adiados.':'Jogo removido de Jogos Adiados e retornado para sua rodada.');
   }catch(e){
@@ -4006,6 +4397,7 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
       if(!replaced&&!data.jogos.some(j=>j.id===savedGame.id))data.jogos=[...data.jogos,savedGame];
       data.jogo_jogadores=[...data.jogo_jogadores.filter(r=>r.jogo_id!==tempId&&r.jogo_id!==savedGame.id),...savedLineup];
       data.jogo_gols=[...data.jogo_gols.filter(r=>r.jogo_id!==tempId&&r.jogo_id!==savedGame.id),...savedGoals];
+      scheduleCachePersist(matchedFuture?['jogos','jogo_jogadores','jogo_gols','jogos_futuros']:['jogos','jogo_jogadores','jogo_gols']);
       refreshGameListIfVisible();
       renderPositionConflicts();
     }catch(e){
@@ -4431,6 +4823,7 @@ function renderFutureGamesTab(){
           if(rows?.length)inserted.push(...rows);
         }
         data.jogos_futuros=[...(data.jogos_futuros||[]),...inserted];
+        scheduleCachePersist(['jogos_futuros']);
         const savedCampId=futureStaging.campeonato_id;
         const savedSeason=futureStaging.temporada;
         const skippedCount=duplicateItems.length;
@@ -4877,7 +5270,11 @@ function renderGameForm(){
         try{
           const {data:row,error}=await db.from('jogadores').update({clube_id:entry.clubId}).eq('id',pl.id).select('*').single();
           if(error)throw error;
-          if(row?.id)data.jogadores=data.jogadores.map(p=>p.id===row.id?row:p);
+          if(row?.id){
+            if(row.imagem!==undefined)cacheImageLocally('jogadores',row.id,row.imagem);
+            data.jogadores=data.jogadores.map(p=>p.id===row.id?row:p);
+            scheduleCachePersist(['jogadores']);
+          }
           resolveMissingEntry(entry,pl.id,`transferido para ${targetClubName} e inserido na escalação`);
         }catch(err){
           btn.disabled=false;
@@ -5464,6 +5861,7 @@ function renderGameForm(){
       lineup[side].goals.forEach(g=>{g.jogador_id=''});
       updateHeader();
       renderGoalsList();
+      if(lineup[side].clubId)ensureClubPlayerImages(lineup[side].clubId);
     };
 
     const focusFirstPendingGoal=()=>{
@@ -5478,6 +5876,7 @@ function renderGameForm(){
 
     updateHeader();
     renderGoalsList();
+    if(lineup[side].clubId)ensureClubPlayerImages(lineup[side].clubId);
     sideControllers[side]={setClub,renderGoalsList,syncLineupValidation,assignSlot,applyParsedSide,focusFirstPendingGoal};
   }
 
@@ -6219,8 +6618,9 @@ function clubStadiumSection(clubId,games,total){
   const stadium=get('estadios',mostUsed)||data.estadios.find(e=>stadiumClubIds(e).includes(clubId));
   if(!stadium){panel('<div class="empty">Nenhum estádio cadastrado para este clube.</div>');return}
   const share=Math.min(1,Math.max(0,(occupancy??0)/100));
-  const p=panel(`<div class="stadium-head">${img(stadium)}<div><h2>${esc(stadium.nome)}</h2><p>Capacidade: ${fmt(stadium.capacidade)}</p></div></div><div class="seat-legend"><span class="taken">Ocupado${occupancy===null?'':` (${pct(occupancy)})`}</span><span class="free">Livre</span></div><h3>Vista de cima</h3>${stadiumTopView(share)}<h3>Vista de dentro do campo</h3>${stadiumInsideView(share)}<p class="stadium-note">${occupancy===null?'Sem jogos em casa neste filtro.':'Ilustração de um estádio padrão: a proporção de cadeiras verdes representa a ocupação média, não os lugares reais.'}</p>`);
+  const p=panel(`<div class="stadium-head">${lazyImg(stadium,'estadios')}<div><h2>${esc(stadium.nome)}</h2><p>Capacidade: ${fmt(stadium.capacidade)}</p></div></div><div class="seat-legend"><span class="taken">Ocupado${occupancy===null?'':` (${pct(occupancy)})`}</span><span class="free">Livre</span></div><h3>Vista de cima</h3>${stadiumTopView(share)}<h3>Vista de dentro do campo</h3>${stadiumInsideView(share)}<p class="stadium-note">${occupancy===null?'Sem jogos em casa neste filtro.':'Ilustração de um estádio padrão: a proporção de cadeiras verdes representa a ocupação média, não os lugares reais.'}</p>`);
   p.id='club-stadium';
+  ensureImagesLoaded('estadios',[stadium.id]);
 }
 // Sorteio fixo por cadeira, para o desenho não mudar a cada abertura.
 function seatOrder(count,share){
@@ -6340,7 +6740,7 @@ function clubScorersTable(clubId,games){
   const ids=new Set([...data.jogadores.filter(p=>p.clube_id===clubId).map(p=>p.id),...data.jogo_jogadores.filter(r=>r.clube_id===clubId&&gameIds.has(r.jogo_id)).map(r=>r.jogador_id),...goals.keys()]);
   const rows=[...ids].map(id=>get('jogadores',id)).filter(p=>p&&p.posicao!=='Técnico').map(p=>{
     const gols=goals.get(p.id)||0,jogos=played.get(p.id)?.size||0;
-    return {values:{camisa:p.numero_camisa,nome:p.nome_popular,posicao:p.posicao,jogos,gols},cells:[p.numero_camisa??'—',`<span class="player-cell">${img(p)||'<span class="player-blank" aria-hidden="true"></span>'}${esc(p.nome_popular)}</span>`,esc(p.posicao||'—'),fmt(jogos),fmt(gols)]};
+    return {values:{camisa:p.numero_camisa,nome:p.nome_popular,posicao:p.posicao,jogos,gols},cells:[p.numero_camisa??'—',`<span class="player-cell">${img(p)||`<span class="player-blank" data-lazy-player-cell="${esc(p.id)}" aria-hidden="true"></span>`}${esc(p.nome_popular)}</span>`,esc(p.posicao||'—'),fmt(jogos),fmt(gols)]};
   });
   const columns=[['camisa','Camisa','number'],['nome','Jogador','string'],['posicao','Posição','string'],['jogos','Jogos','number'],['gols','Gols','number']].map(([key,label,type])=>({key,label,type,defaultDir:key==='gols'||key==='jogos'?'desc':'asc',className:key==='nome'||key==='posicao'?'col-left':''}));
   sectionHeading('Jogadores e gols');
@@ -6348,6 +6748,7 @@ function clubScorersTable(clubId,games){
     const prev=content.querySelector('#club-scorers');
     const {panel:tp}=sortableTable({id:'club-scorers',columns,rows,sort:scorerSort,onSort:next=>{scorerSort=next;renderScorers()}});
     if(prev)prev.replaceWith(tp);
+    ensureImagesLoaded('jogadores',[...ids]);
   };
   renderScorers();
 }

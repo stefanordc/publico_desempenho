@@ -387,6 +387,8 @@ button.danger{background:#dc2626;color:#fff;border:1px solid #ef4444}
 .future-status.is-error{border-color:#ef4444;color:#f87171}
 :root[data-theme=light] .future-status.is-error{color:#b91c1c}
 .muted-tag{color:var(--muted);font-weight:400}
+.lazy-img-slot{display:inline-block;width:27px;height:27px;vertical-align:middle;margin-right:8px;border-radius:50%;background:var(--surface2);border:1px solid var(--line)}
+.stadium-head .lazy-img-slot{width:150px;height:95px;margin-right:0;border-radius:9px}
 
 @media(max-width:680px){
   .phase-editor-top,.future-import-meta,.future-unmatched-item{grid-template-columns:1fr}
