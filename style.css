@@ -389,8 +389,26 @@ button.danger{background:#dc2626;color:#fff;border:1px solid #ef4444}
 .muted-tag{color:var(--muted);font-weight:400}
 .lazy-img-slot{display:inline-block;width:27px;height:27px;vertical-align:middle;margin-right:8px;border-radius:50%;background:var(--surface2);border:1px solid var(--line)}
 .stadium-head .lazy-img-slot{width:150px;height:95px;margin-right:0;border-radius:9px}
+.toolbar-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.game-batch-progress{margin-top:0;margin-bottom:18px}
+.batch-dup-warning{margin-bottom:16px;padding:11px 14px;border:1px solid var(--danger);border-radius:9px;background:rgba(243,175,117,.12);color:var(--danger);font-size:13px;line-height:1.45}
+:root[data-theme=light] .batch-dup-warning{background:rgba(156,77,0,.08)}
+.lineup-import-head{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;margin-bottom:4px}
+.lineup-import-head>div:first-child{flex:1;min-width:240px}
+.lineup-mode-switch{display:inline-flex;gap:4px;padding:3px;border:1px solid var(--line);border-radius:9px;background:var(--bg);flex-shrink:0}
+.lineup-mode-btn{padding:7px 12px;font-size:12.5px;font-weight:600;border-radius:7px;background:transparent;color:var(--muted)}
+.lineup-mode-btn:hover{color:var(--text);filter:none}
+.lineup-mode-btn.active{background:var(--accent);color:var(--accentText)}
+.lineup-import-panel-compact{padding-top:16px;padding-bottom:16px}
+.lineup-import-panel-compact .lineup-import-status{margin-top:0}
+.lineup-reimport-details{margin-top:10px}
+.lineup-reimport-details summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--muted);user-select:none}
+.lineup-reimport-details summary:hover{color:var(--accent)}
+.lineup-reimport-body{margin-top:10px}
 
 @media(max-width:680px){
   .phase-editor-top,.future-import-meta,.future-unmatched-item{grid-template-columns:1fr}
   .round-filter-group{min-width:100%}
+  .lineup-mode-switch{width:100%}
+  .lineup-mode-btn{flex:1}
 }
