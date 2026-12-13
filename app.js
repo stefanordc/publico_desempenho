@@ -1113,7 +1113,7 @@ function img(x){return isValidImageSrc(x?.imagem)?`<img src="${esc(x.imagem)}" a
 function lazyImg(x,tableName){
   if(!x)return '';
   const src=x.imagem!==undefined?x.imagem:imageCache.get(`${tableName}:${x.id}`);
-  if(isValidImageSrc(src))return `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer">`;
+  if(isValidImageSrc(src))return `<img src="${esc(src)}" alt=""${tableName==='jogadores'?' class="player-sticker"':''} referrerpolicy="no-referrer">`;
   if(hasImageLoaded(tableName,x.id))return '';
   return `<span class="lazy-img-slot" data-lazy-img="${esc(tableName)}:${esc(x.id)}" aria-hidden="true"></span>`;
 }
@@ -1351,7 +1351,7 @@ const TABLE_FETCH_CONFIG={
   jogo_assistencias:{select:'id,jogo_id,clube_id,jogador_id,lado,assistencias',pageSize:1000},
   jogo_gol_eventos:{select:'id,jogo_id,clube_id,lado,autor_id,assistente_id,ordem',pageSize:1000}
 };
-const IDB_NAME='pd-cache-v1', IDB_VERSION=1;
+const IDB_NAME='pd-cache-v1', IDB_VERSION=2;
 let idbPromise=null;
 function openCacheDb(){
   if(typeof indexedDB==='undefined')return Promise.resolve(null);
@@ -1359,10 +1359,21 @@ function openCacheDb(){
   idbPromise=new Promise(resolve=>{
     try{
       const req=indexedDB.open(IDB_NAME,IDB_VERSION);
-      req.onupgradeneeded=()=>{
+      req.onupgradeneeded=e=>{
         const dbInst=req.result;
         if(!dbInst.objectStoreNames.contains('tables'))dbInst.createObjectStore('tables');
-        if(!dbInst.objectStoreNames.contains('images'))dbInst.createObjectStore('images');
+        const imgStore=dbInst.objectStoreNames.contains('images')
+          ? req.transaction.objectStore('images')
+          : dbInst.createObjectStore('images');
+        if(e.oldVersion>0&&e.oldVersion<2){
+          const cur=imgStore.openKeyCursor();
+          cur.onsuccess=()=>{
+            const c=cur.result;
+            if(!c)return;
+            if(String(c.key).startsWith('jogadores:'))imgStore.delete(c.key);
+            c.continue();
+          };
+        }
       };
       req.onsuccess=()=>resolve(req.result);
       req.onerror=()=>resolve(null);
@@ -1485,6 +1496,7 @@ function hydrateLazyImages(tableName,ids){
       if(valid){
         const el=document.createElement('img');
         el.src=src;el.alt='';el.referrerPolicy='no-referrer';
+        if(tableName==='jogadores')el.className='player-sticker';
         slot.replaceWith(el);
       }else{
         slot.remove();
@@ -1493,14 +1505,22 @@ function hydrateLazyImages(tableName,ids){
     if(tableName==='jogadores'&&valid){
       content.querySelectorAll(`[data-lazy-avatar="${CSS.escape(id)}"]`).forEach(slot=>{
         slot.classList.remove('is-initials');
+        slot.classList.add('has-photo');
         slot.removeAttribute('aria-hidden');
         slot.removeAttribute('data-lazy-avatar');
-        slot.innerHTML=`<img src="${esc(src)}" alt="" referrerpolicy="no-referrer">`;
+        slot.innerHTML=`<img src="${esc(src)}" alt="" class="player-sticker" referrerpolicy="no-referrer">`;
       });
       content.querySelectorAll(`[data-lazy-player-cell="${CSS.escape(id)}"]`).forEach(slot=>{
         const el=document.createElement('img');
-        el.src=src;el.alt='';el.referrerPolicy='no-referrer';
-        slot.replaceWith(el);
+        el.src=src;el.alt='';el.className='player-sticker';el.referrerPolicy='no-referrer';
+        if(slot.classList.contains('leader-photo-blank')){
+          const wrap=document.createElement('span');
+          wrap.className='leader-photo';
+          wrap.append(el);
+          slot.replaceWith(wrap);
+        }else{
+          slot.replaceWith(el);
+        }
       });
     }
   }
@@ -1863,7 +1883,7 @@ const options=(t,predicate=()=>true)=>data[t].filter(predicate).sort((a,b)=>a.no
 function playerAvatarMarkup(p){
   if(!p)return '<span class="lineup-avatar is-empty" aria-hidden="true"></span>';
   const pic=img(p);
-  if(pic)return `<span class="lineup-avatar">${pic}</span>`;
+  if(pic)return `<span class="lineup-avatar has-photo"><img src="${esc(p.imagem)}" alt="" class="player-sticker" referrerpolicy="no-referrer"></span>`;
   const initials=String(p.nome_popular||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase()||'?';
   const lazyAttr=!p._pending&&!hasImageLoaded('jogadores',p.id)?` data-lazy-avatar="${esc(p.id)}"`:'';
   return `<span class="lineup-avatar is-initials"${lazyAttr} aria-hidden="true">${esc(initials)}</span>`;
