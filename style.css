@@ -56,7 +56,7 @@ th.sort-active .sort-icon{opacity:1}
 .combo-player-opt{display:flex;align-items:center;gap:8px;min-width:0}
 .combo-player-opt .lineup-avatar{width:26px;height:26px}
 .combo-player-opt .lineup-shirt{min-width:32px;height:22px;font-size:11px;padding:0 5px}
-.combo-player-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.combo-player-name{white-space:normal;overflow-wrap:break-word;line-height:1.25}
 .sub-check{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:12px;color:var(--muted);cursor:pointer;user-select:none}
 .sub-check input[type=checkbox]{width:16px;height:16px;min-height:0;padding:0;margin:0;accent-color:var(--accent);cursor:pointer}
 .sub-check:has(input:disabled){opacity:.45;cursor:default}
@@ -453,10 +453,13 @@ button.danger{background:#dc2626;color:#fff;border:1px solid #ef4444}
 .camp-leader-filters input[type=text]{min-width:170px}
 .goal-pair-header{display:grid;grid-template-columns:22px minmax(0,1fr) minmax(0,1fr);gap:8px;font-size:11.5px;font-weight:600;color:var(--muted);padding:0 2px 2px}
 .goal-pair-row{display:grid;grid-template-columns:22px minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:center}
-.goal-pair-slot{display:grid;grid-template-columns:30px 36px minmax(0,1fr);gap:6px;align-items:center;min-width:0}
-.goal-pair-slot .lineup-avatar{width:30px;height:30px;font-size:11px}
-.goal-pair-slot .lineup-shirt{min-width:34px;font-size:11px;padding:2px 4px}
+.goal-pair-slot{display:grid;grid-template-columns:28px 34px minmax(0,1fr);gap:5px;align-items:center;min-width:0}
+.goal-pair-slot .lineup-avatar{width:28px;height:28px;font-size:11px}
+.goal-pair-slot .lineup-shirt{min-width:32px;font-size:11px;padding:2px 4px}
 .goal-pair-slot input{min-height:38px;padding:7px 9px}
+.goal-pair-slot .combo-options{min-width:max(100%,280px);width:max-content;max-width:min(380px,85vw);right:auto;z-index:30}
+.goal-pair-slot .combo-options button{padding:9px 12px}
+.goal-pair-row [data-goal-assister] .combo-options{left:auto;right:0}
 .duo-cell,.duo-person{display:flex;align-items:center;gap:10px}
 .duo-avatars{display:inline-flex;align-items:center;flex-shrink:0}
 .duo-avatars .leader-photo+.leader-photo,.duo-avatars .leader-photo+.leader-photo-blank,.duo-avatars .leader-photo-blank+.leader-photo,.duo-avatars .leader-photo-blank+.leader-photo-blank{margin-left:-10px}
