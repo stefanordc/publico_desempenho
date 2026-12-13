@@ -124,19 +124,10 @@ function sharesMeaningfulToken(a,b){
   const setA=new Set(a.split(' ').filter(t=>t.length>=3));
   return b.split(' ').some(t=>t.length>=3&&setA.has(t));
 }
-async function imageBlobToWebp(blob){
-  const drawToWebp=(src,w,h)=>{
-    const canvas=document.createElement('canvas');
-    const scale=Math.min(1,720/Math.max(w,h));
-    canvas.width=Math.max(1,Math.round(w*scale));
-    canvas.height=Math.max(1,Math.round(h*scale));
-    canvas.getContext('2d').drawImage(src,0,0,canvas.width,canvas.height);
-    return canvas.toDataURL('image/webp',.8);
-  };
+async function decodeImageBlob(blob){
   try{
     const bitmap=await createImageBitmap(blob);
-    try{return drawToWebp(bitmap,bitmap.width,bitmap.height)}
-    finally{bitmap.close()}
+    return {src:bitmap,w:bitmap.width,h:bitmap.height,close:()=>bitmap.close()};
   }catch{
     const objUrl=URL.createObjectURL(blob);
     try{
@@ -146,9 +137,339 @@ async function imageBlobToWebp(blob){
         imgEl.onerror=()=>reject(new Error('Falha ao decodificar imagem'));
         imgEl.src=objUrl;
       });
-      return drawToWebp(im,im.naturalWidth||im.width,im.naturalHeight||im.height);
-    }finally{URL.revokeObjectURL(objUrl)}
+      return {src:im,w:im.naturalWidth||im.width,h:im.naturalHeight||im.height,close:()=>URL.revokeObjectURL(objUrl)};
+    }catch(err){
+      URL.revokeObjectURL(objUrl);
+      throw err;
+    }
   }
+}
+async function imageBlobToWebp(blob){
+  const dec=await decodeImageBlob(blob);
+  try{
+    const canvas=document.createElement('canvas');
+    const scale=Math.min(1,720/Math.max(dec.w,dec.h));
+    canvas.width=Math.max(1,Math.round(dec.w*scale));
+    canvas.height=Math.max(1,Math.round(dec.h*scale));
+    canvas.getContext('2d').drawImage(dec.src,0,0,canvas.width,canvas.height);
+    return canvas.toDataURL('image/webp',.8);
+  }finally{dec.close()}
+}
+const MP_VISION_URL='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs';
+const MP_WASM_URL='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm';
+const MP_SELFIE_MODEL='https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite';
+const MP_FACE_MODEL='https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
+let playerStickerVisionPromise=null;
+let playerStickerQueue=Promise.resolve();
+function getPlayerStickerVision(){
+  if(!playerStickerVisionPromise){
+    playerStickerVisionPromise=(async()=>{
+      try{
+        const mp=await import(MP_VISION_URL);
+        const vision=await mp.FilesetResolver.forVisionTasks(MP_WASM_URL);
+        const [segmenter,faceDetector]=await Promise.all([
+          mp.ImageSegmenter.createFromOptions(vision,{
+            baseOptions:{modelAssetPath:MP_SELFIE_MODEL},
+            runningMode:'IMAGE',
+            outputConfidenceMasks:true,
+            outputCategoryMask:false
+          }),
+          mp.FaceDetector.createFromOptions(vision,{
+            baseOptions:{modelAssetPath:MP_FACE_MODEL},
+            runningMode:'IMAGE',
+            minDetectionConfidence:0.4
+          })
+        ]);
+        return {segmenter,faceDetector};
+      }catch(err){
+        console.warn('MediaPipe indisponível; usando recorte local de borda.',err);
+        return null;
+      }
+    })();
+  }
+  return playerStickerVisionPromise;
+}
+function hasTransparentBorderRGBA(data,w,h){
+  let borderCount=0,borderTrans=0;
+  for(let x=0;x<w;x++){
+    borderCount+=2;
+    if(data[(x)*4+3]<30)borderTrans++;
+    if(data[((h-1)*w+x)*4+3]<30)borderTrans++;
+  }
+  for(let y=0;y<h;y++){
+    borderCount+=2;
+    if(data[(y*w)*4+3]<30)borderTrans++;
+    if(data[(y*w+w-1)*4+3]<30)borderTrans++;
+  }
+  let totalTrans=0;
+  const total=w*h;
+  for(let i=3;i<data.length;i+=4)if(data[i]<30)totalTrans++;
+  return (borderTrans/Math.max(1,borderCount))>0.35&&(totalTrans/Math.max(1,total))>0.12;
+}
+function removeSolidBorderBgRGBA(data,w,h){
+  // Fallback local quando MediaPipe estiver offline: remove fundo uniforme a partir das bordas
+  const corners=[[0,0],[w-1,0],[0,h-1],[w-1,h-1]];
+  let br=0,bg=0,bb=0;
+  for(const [cx,cy] of corners){
+    const o=(cy*w+cx)*4;
+    br+=data[o];bg+=data[o+1];bb+=data[o+2];
+  }
+  br/=4;bg/=4;bb/=4;
+  let spread=0;
+  for(const [cx,cy] of corners){
+    const o=(cy*w+cx)*4;
+    spread=Math.max(spread,Math.hypot(data[o]-br,data[o+1]-bg,data[o+2]-bb));
+  }
+  if(spread>55)return false;
+  const visited=new Uint8Array(w*h);
+  const q=new Int32Array(w*h);
+  let head=0,tail=0;
+  const thresh=38;
+  const soft=56;
+  const push=(x,y)=>{
+    const idx=y*w+x;
+    if(visited[idx])return;
+    const o=idx*4;
+    const d=Math.hypot(data[o]-br,data[o+1]-bg,data[o+2]-bb);
+    if(d<=thresh){visited[idx]=1;q[tail++]=idx}
+  };
+  for(let x=0;x<w;x++){push(x,0);push(x,h-1)}
+  for(let y=0;y<h;y++){push(0,y);push(w-1,y)}
+  while(head<tail){
+    const idx=q[head++];
+    const x=idx%w,y=(idx-x)/w;
+    if(x>0)push(x-1,y);
+    if(x+1<w)push(x+1,y);
+    if(y>0)push(x,y-1);
+    if(y+1<h)push(x,y+1);
+  }
+  const removedRatio=tail/Math.max(1,w*h);
+  if(removedRatio<0.05||removedRatio>0.95)return false;
+  for(let i=0;i<w*h;i++){
+    if(visited[i]){data[i*4+3]=0;continue}
+    const x=i%w,y=(i-x)/w;
+    const touchesBg=(x>0&&visited[i-1])||(x+1<w&&visited[i+1])||(y>0&&visited[i-w])||(y+1<h&&visited[i+w]);
+    if(touchesBg){
+      const o=i*4;
+      const d=Math.hypot(data[o]-br,data[o+1]-bg,data[o+2]-bb);
+      if(d<soft){
+        const t=Math.max(0,Math.min(1,(d-thresh)/(soft-thresh)));
+        data[o+3]=Math.round(data[o+3]*t);
+      }
+    }
+  }
+  return true;
+}
+function applyMediaPipePersonMask(imgData,w,h,segmenter,rgbCanvas){
+  const res=segmenter.segment(rgbCanvas);
+  try{
+    const masks=res?.confidenceMasks;
+    if(!masks||!masks.length)return false;
+    let bestScores=null,bestDiff=-Infinity,bestW=w,bestH=h,bestInvert=false;
+    for(const m of masks){
+      const arr=m.getAsFloat32Array();
+      const mw=m.width||w,mh=m.height||h;
+      const sampleMean=(x0,x1,y0,y1)=>{
+        let s=0,c=0;
+        for(let y=y0;y<y1;y++){
+          for(let x=x0;x<x1;x++){s+=arr[y*mw+x];c++}
+        }
+        return c?s/c:0;
+      };
+      const cw=Math.max(2,Math.round(mw*0.12)),ch=Math.max(2,Math.round(mh*0.12));
+      const cornerMean=(
+        sampleMean(0,cw,0,ch)+sampleMean(mw-cw,mw,0,ch)
+        +sampleMean(0,cw,mh-ch,mh)+sampleMean(mw-cw,mw,mh-ch,mh)
+      )/4;
+      const centerMean=sampleMean(Math.round(mw*0.3),Math.round(mw*0.7),Math.round(mh*0.15),Math.round(mh*0.65));
+      const diff=centerMean-cornerMean;
+      if(Math.abs(diff)>bestDiff){
+        bestDiff=Math.abs(diff);
+        bestScores=new Float32Array(arr);
+        bestW=mw;bestH=mh;
+        bestInvert=diff<0;
+      }
+    }
+    if(!bestScores)return false;
+    const data=imgData.data;
+    let fgPixels=0;
+    const lo=0.34,hi=0.68;
+    for(let y=0;y<h;y++){
+      const sy=Math.min(bestH-1,Math.floor(y*bestH/h));
+      for(let x=0;x<w;x++){
+        const sx=Math.min(bestW-1,Math.floor(x*bestW/w));
+        let v=bestScores[sy*bestW+sx];
+        if(bestInvert)v=1-v;
+        const t=Math.max(0,Math.min(1,(v-lo)/(hi-lo)));
+        const smooth=t*t*(3-2*t);
+        const a=Math.round(smooth*255);
+        data[(y*w+x)*4+3]=a;
+        if(a>25)fgPixels++;
+      }
+    }
+    const fgRatio=fgPixels/Math.max(1,w*h);
+    return fgRatio>=0.025&&fgRatio<=0.97;
+  }finally{
+    res?.close?.();
+  }
+}
+async function runPlayerStickerPipeline(blob){
+  const dec=await decodeImageBlob(blob);
+  let workCanvas,rgbCanvas;
+  try{
+    const maxDim=Math.max(dec.w,dec.h);
+    const scale=maxDim<256?(256/maxDim):maxDim>512?(512/maxDim):1;
+    const W=Math.max(1,Math.round(dec.w*scale));
+    const H=Math.max(1,Math.round(dec.h*scale));
+    workCanvas=document.createElement('canvas');
+    workCanvas.width=W;workCanvas.height=H;
+    const wCtx=workCanvas.getContext('2d',{willReadFrequently:true});
+    wCtx.drawImage(dec.src,0,0,W,H);
+    const origData=wCtx.getImageData(0,0,W,H);
+
+    // Canvas RGB com fundo neutro para segmentação e detecção de rosto consistentes
+    rgbCanvas=document.createElement('canvas');
+    rgbCanvas.width=W;rgbCanvas.height=H;
+    const rCtx=rgbCanvas.getContext('2d');
+    rCtx.fillStyle='#b4b4b4';
+    rCtx.fillRect(0,0,W,H);
+    rCtx.drawImage(workCanvas,0,0);
+
+    const alreadyTransparent=hasTransparentBorderRGBA(origData.data,W,H);
+    const vision=await getPlayerStickerVision();
+    const cutData=new ImageData(new Uint8ClampedArray(origData.data),W,H);
+
+    if(!alreadyTransparent){
+      let segOk=false;
+      if(vision?.segmenter){
+        try{segOk=applyMediaPipePersonMask(cutData,W,H,vision.segmenter,rgbCanvas)}
+        catch(err){console.warn('Falha na segmentação MediaPipe:',err)}
+      }
+      if(!segOk){
+        cutData.data.set(origData.data);
+        removeSolidBorderBgRGBA(cutData.data,W,H);
+      }
+    }
+
+    // Limites do recorte (foreground)
+    const d=cutData.data;
+    let topFg=H,botFg=-1,leftFg=W,rightFg=-1,fgCount=0;
+    for(let y=0;y<H;y++){
+      for(let x=0;x<W;x++){
+        if(d[(y*W+x)*4+3]>25){
+          fgCount++;
+          if(y<topFg)topFg=y;
+          if(y>botFg)botFg=y;
+          if(x<leftFg)leftFg=x;
+          if(x>rightFg)rightFg=x;
+        }
+      }
+    }
+    if(!fgCount)return await imageBlobToWebp(blob);
+
+    // Detecta o rosto principal para enquadrar no padrão figurinha (cabeça + pescoço/gola)
+    let face=null;
+    if(vision?.faceDetector){
+      try{
+        const dets=vision.faceDetector.detect(rgbCanvas)?.detections||[];
+        let bestScore=-1;
+        for(const det of dets){
+          const b=det.boundingBox;
+          if(!b||b.width<=0||b.height<=0)continue;
+          const score=(b.width*b.height)*(1.2-0.4*(b.originY/Math.max(1,H)));
+          if(score>bestScore){bestScore=score;face={fx:b.originX,fy:b.originY,fw:b.width,fh:b.height}}
+        }
+      }catch(err){console.warn('Falha na detecção facial MediaPipe:',err)}
+    }
+
+    const fgH=botFg-topFg+1,fgW=rightFg-leftFg+1;
+    let cLeft=leftFg,cRight=rightFg+1,cTop=topFg,cBot=botFg+1;
+    if(face){
+      const {fx,fy,fw,fh}=face;
+      const cx=fx+fw*0.5;
+      const cropTop=Math.max(0,Math.min(topFg,Math.round(fy-fh*0.55)));
+      const cropBottom=Math.min(H,Math.round(fy+fh*1.28));
+      if(botFg>cropBottom+4){
+        const taperStart=Math.max(0,Math.round(fy+fh*1.05));
+        const taperSpan=Math.max(1,cropBottom-taperStart);
+        const rx=Math.max(1,fw*0.92);
+        for(let y=taperStart;y<Math.min(H,cropBottom);y++){
+          const t=(y-taperStart)/taperSpan;
+          const tPow=Math.pow(t,2.2);
+          for(let x=0;x<W;x++){
+            const dx=(x-cx)/rx;
+            const curve=1-tPow-0.35*dx*dx*t;
+            const mult=Math.max(0,Math.min(1,curve*3.5));
+            const off=(y*W+x)*4+3;
+            d[off]=Math.round(d[off]*mult);
+          }
+        }
+        for(let y=cropBottom;y<H;y++){
+          for(let x=0;x<W;x++)d[(y*W+x)*4+3]=0;
+        }
+      }
+      let sL=W,sR=-1,sT=H,sB=-1;
+      for(let y=cropTop;y<cropBottom;y++){
+        for(let x=0;x<W;x++){
+          if(d[(y*W+x)*4+3]>20){
+            if(x<sL)sL=x;
+            if(x>sR)sR=x;
+            if(y<sT)sT=y;
+            if(y>sB)sB=y;
+          }
+        }
+      }
+      if(sR>=sL&&sB>=sT){
+        const maxHalfW=Math.round(fw*1.05);
+        cLeft=Math.max(sL,Math.round(cx-maxHalfW));
+        cRight=Math.min(sR+1,Math.round(cx+maxHalfW));
+        cTop=sT;
+        cBot=sB+1;
+      }else{
+        cLeft=leftFg;cRight=rightFg+1;cTop=topFg;cBot=Math.min(botFg+1,cropBottom);
+      }
+    }else if(fgH/Math.max(1,fgW)>1.35){
+      cTop=topFg;
+      cBot=Math.min(botFg+1,Math.round(topFg+fgW*1.15));
+      let sL=W,sR=-1;
+      for(let y=cTop;y<cBot;y++){
+        for(let x=0;x<W;x++){
+          if(d[(y*W+x)*4+3]>20){
+            if(x<sL)sL=x;
+            if(x>sR)sR=x;
+          }
+        }
+      }
+      if(sR>=sL){cLeft=sL;cRight=sR+1}
+    }
+    if(cRight<=cLeft||cBot<=cTop){cLeft=leftFg;cRight=rightFg+1;cTop=topFg;cBot=botFg+1}
+
+    wCtx.putImageData(cutData,0,0);
+    const targetSize=160;
+    const pad=Math.round(targetSize*0.06);
+    const inner=targetSize-pad*2;
+    const cw=cRight-cLeft,ch=cBot-cTop;
+    const ratio=Math.min(inner/Math.max(1,cw),inner/Math.max(1,ch));
+    const nw=Math.max(1,Math.round(cw*ratio));
+    const nh=Math.max(1,Math.round(ch*ratio));
+    const out=document.createElement('canvas');
+    out.width=targetSize;out.height=targetSize;
+    const oCtx=out.getContext('2d');
+    oCtx.imageSmoothingEnabled=true;
+    oCtx.imageSmoothingQuality='high';
+    oCtx.drawImage(workCanvas,cLeft,cTop,cw,ch,Math.round((targetSize-nw)/2),Math.round((targetSize-nh)/2),nw,nh);
+    return out.toDataURL('image/webp',0.86);
+  }finally{
+    dec.close();
+  }
+}
+function imageBlobToPlayerSticker(blob){
+  const run=playerStickerQueue.then(()=>runPlayerStickerPipeline(blob)).catch(err=>{
+    console.warn('Erro ao gerar figurinha do jogador; salvando imagem padrão.',err);
+    return imageBlobToWebp(blob);
+  });
+  playerStickerQueue=run.then(()=>{},()=>{});
+  return run;
 }
 function verifyImageUrlLoads(url){
   return new Promise(resolve=>{
@@ -160,14 +481,15 @@ function verifyImageUrlLoads(url){
     im.src=url;
   });
 }
-async function fetchPhotoAsImage(url){
+async function fetchPhotoAsImage(url,{asPlayerSticker=false}={}){
   const cleanUrl=String(url??'').trim();
   if(!cleanUrl||!/^https?:\/\/\S+$/i.test(cleanUrl))return null;
+  const convert=blob=>asPlayerSticker?imageBlobToPlayerSticker(blob):imageBlobToWebp(blob);
   try{
     const res=await fetch(cleanUrl,{mode:'cors',referrerPolicy:'no-referrer'});
     if(res.ok){
       const blob=await res.blob();
-      if(blob.type.startsWith('image/')||blob.size>0)return await imageBlobToWebp(blob);
+      if(blob.type.startsWith('image/')||blob.size>0)return await convert(blob);
     }
   }catch{}
   if(location.protocol!=='file:'){
@@ -176,7 +498,7 @@ async function fetchPhotoAsImage(url){
       const ctype=(res.headers.get('content-type')||'').toLowerCase();
       if(res.ok&&ctype.startsWith('image/')){
         const blob=await res.blob();
-        return await imageBlobToWebp(blob);
+        return await convert(blob);
       }
     }catch{}
   }
@@ -189,7 +511,7 @@ function loadItemPhoto(item){
   if(!item?.photoUrl)return Promise.resolve(null);
   if(item.photoData!==undefined)return Promise.resolve(item.photoData);
   if(!item.photoPromise){
-    item.photoPromise=fetchPhotoAsImage(item.photoUrl).then(val=>{
+    item.photoPromise=fetchPhotoAsImage(item.photoUrl,{asPlayerSticker:true}).then(val=>{
       item.photoData=val;
       return val;
     }).catch(()=>{
@@ -1351,7 +1673,7 @@ const TABLE_FETCH_CONFIG={
   jogo_assistencias:{select:'id,jogo_id,clube_id,jogador_id,lado,assistencias',pageSize:1000},
   jogo_gol_eventos:{select:'id,jogo_id,clube_id,lado,autor_id,assistente_id,ordem',pageSize:1000}
 };
-const IDB_NAME='pd-cache-v1', IDB_VERSION=2;
+const IDB_NAME='pd-cache-v1', IDB_VERSION=3;
 let idbPromise=null;
 function openCacheDb(){
   if(typeof indexedDB==='undefined')return Promise.resolve(null);
@@ -1365,7 +1687,7 @@ function openCacheDb(){
         const imgStore=dbInst.objectStoreNames.contains('images')
           ? req.transaction.objectStore('images')
           : dbInst.createObjectStore('images');
-        if(e.oldVersion>0&&e.oldVersion<2){
+        if(e.oldVersion>0&&e.oldVersion<3){
           const cur=imgStore.openKeyCursor();
           cur.onsuccess=()=>{
             const c=cur.result;
@@ -2584,16 +2906,16 @@ async function syncStadiumClubsInDb(stadiumId,clubIds,wasEdit){
 }
 function roundClubIds(games,campId,round,gameDate,editId){const key=String(round??'').trim().toLowerCase(),year=String(gameDate??'').slice(0,4);if(!campId||!key||!year)return new Set();return new Set(games.filter(j=>j.id!==editId&&j.campeonato_id===campId&&j.data.slice(0,4)===year&&String(j.rodada).trim().toLowerCase()===key).flatMap(j=>[j.casa_id,j.fora_id]).filter(Boolean))}
 function gameClubOptions(campId,excludeId,round,gameDate,editId){const blocked=roundClubIds(data.jogos,campId,round,gameDate,editId);return matchClubOptions(campId,excludeId).filter(x=>!blocked.has(x.id))}
-function bindPaste(root, state={get:()=>image,set:v=>{image=v}}, message=notify, {onManualChange=()=>{}}={}){
+function bindPaste(root, state={get:()=>image,set:v=>{image=v}}, message=notify, {onManualChange=()=>{},asPlayerSticker=false}={}){
   const el=root.querySelector('.paste');
-  let generation=0, loading=false, failedUrl=null, retryFn=null;
+  let generation=0, loading=false, loadingLabel='', failedUrl=null, retryFn=null;
   function draw(){
     const value=state.get();
     el.classList.toggle('is-loading',loading&&!value);
-    if(value){
-      el.innerHTML=`<img src="${esc(value)}" alt="Imagem colada" referrerpolicy="no-referrer"><span>Ctrl+V para substituir</span>`;
+    if(value&&!loading){
+      el.innerHTML=`<img src="${esc(value)}" alt="Imagem colada"${asPlayerSticker?' class="player-sticker"':''} referrerpolicy="no-referrer"><span>Ctrl+V para substituir</span>`;
     }else if(loading){
-      el.innerHTML='<span>Carregando foto vinculada…</span>';
+      el.innerHTML=`<span>${esc(loadingLabel||'Carregando foto vinculada…')}</span>`;
     }else if(failedUrl){
       el.innerHTML=`<div class="paste-fallback"><span>Foto bloqueada pelo site de origem · cole com Ctrl+V ou</span><a class="paste-link" href="${esc(failedUrl)}" target="_blank" rel="noopener noreferrer">Abrir foto</a><button type="button" class="secondary paste-retry">Tentar novamente</button></div>`;
       el.querySelector('.paste-retry')?.addEventListener('click',e=>{e.stopPropagation();retryFn?.()});
@@ -2607,32 +2929,39 @@ function bindPaste(root, state={get:()=>image,set:v=>{image=v}}, message=notify,
     const file=[...e.clipboardData.items].find(i=>i.type.startsWith('image/'))?.getAsFile();
     if(file){
       const current=++generation;
-      loading=false;failedUrl=null;retryFn=null;
+      loading=asPlayerSticker;loadingLabel=asPlayerSticker?'Recortando foto em figurinha…':'';failedUrl=null;retryFn=null;
       onManualChange();
-      try{const webp=await imageBlobToWebp(file);if(current!==generation||!el.isConnected)return;state.set(webp);draw();message('Imagem pronta para salvar.');root.querySelector('button[type="submit"]')?.focus()}
-      catch(err){if(current===generation)message('Não foi possível ler a imagem.',true)}
+      if(loading)draw();
+      try{
+        const webp=asPlayerSticker?await imageBlobToPlayerSticker(file):await imageBlobToWebp(file);
+        if(current!==generation||!el.isConnected)return;
+        loading=false;loadingLabel='';
+        state.set(webp);draw();message(asPlayerSticker?'Figurinha pronta para salvar.':'Imagem pronta para salvar.');root.querySelector('button[type="submit"]')?.focus();
+      }catch(err){
+        if(current===generation){loading=false;loadingLabel='';draw();message('Não foi possível ler a imagem.',true)}
+      }
       return;
     }
     const pastedText=e.clipboardData?.getData('text/plain')?.trim()||'';
     const urlMatch=pastedText.match(/^https?:\/\/\S+$/i);
     if(!urlMatch){message('Copie uma imagem ou URL de imagem antes de colar.',true);return}
     const current=++generation;
-    loading=true;failedUrl=null;retryFn=null;
+    loading=true;loadingLabel=asPlayerSticker?'Baixando e recortando foto em figurinha…':'Carregando imagem da URL…';failedUrl=null;retryFn=null;
     onManualChange();
     draw();
-    const loaded=await fetchPhotoAsImage(urlMatch[0]);
+    const loaded=await fetchPhotoAsImage(urlMatch[0],{asPlayerSticker});
     if(current!==generation||!el.isConnected)return;
-    loading=false;
+    loading=false;loadingLabel='';
     if(loaded){
-      state.set(loaded);draw();message('Imagem carregada e pronta para salvar.');root.querySelector('button[type="submit"]')?.focus();
+      state.set(loaded);draw();message(asPlayerSticker?'Figurinha carregada e pronta para salvar.':'Imagem carregada e pronta para salvar.');root.querySelector('button[type="submit"]')?.focus();
     }else{
       draw();message('Não foi possível carregar a imagem dessa URL.',true);
     }
   };
-  const clear=(manual=true)=>{generation++;loading=false;failedUrl=null;retryFn=null;state.set(null);if(manual)onManualChange();draw()};
-  const set=(val)=>{generation++;loading=false;failedUrl=null;retryFn=null;state.set(val||null);draw()};
-  const setLoading=(flag)=>{loading=Boolean(flag);if(loading){failedUrl=null;retryFn=null}draw()};
-  const setFailed=(url,onRetry)=>{loading=false;failedUrl=url||null;retryFn=onRetry||null;draw()};
+  const clear=(manual=true)=>{generation++;loading=false;loadingLabel='';failedUrl=null;retryFn=null;state.set(null);if(manual)onManualChange();draw()};
+  const set=(val)=>{generation++;loading=false;loadingLabel='';failedUrl=null;retryFn=null;state.set(val||null);draw()};
+  const setLoading=(flag)=>{loading=Boolean(flag);loadingLabel=asPlayerSticker?'Carregando e recortando foto em figurinha…':'Carregando foto vinculada…';if(loading){failedUrl=null;retryFn=null}draw()};
+  const setFailed=(url,onRetry)=>{loading=false;loadingLabel='';failedUrl=url||null;retryFn=onRetry||null;draw()};
   root.querySelector('[data-clear-image]').onclick=()=>clear(true);
   return {draw,clear:()=>clear(false),set,setLoading,setFailed};
 }
@@ -2730,7 +3059,7 @@ function openPlayerDialog(defaultClubId,onSaved,prefill={}){
     warnEl.innerHTML=warns.map(w=>`<p>${esc(w)}</p>`).join('');
     warnEl.hidden=false;
   };
-  const pasteCtrl=bindPaste(dialog,{get:()=>photo,set:v=>{photo=v}},message);
+  const pasteCtrl=bindPaste(dialog,{get:()=>photo,set:v=>{photo=v}},message,{asPlayerSticker:true});
   const clubCombo=bindCombo(dialog,'clube_id',()=>options('clubes'),syncDialogWarnings,false,{includeAll:false,autoSelectOnBlur:true});
   bindQuickPlayerPaste(form,{message,onClearImage:()=>pasteCtrl.clear(),onSetImage:v=>pasteCtrl.set(v),onLoadingImage:f=>pasteCtrl.setLoading(f),onFailedPhoto:(u,retry)=>pasteCtrl.setFailed(u,retry),hasImage:()=>Boolean(photo)});
   ['nome_popular','posicao','numero_camisa'].forEach(k=>{
@@ -3484,7 +3813,7 @@ function cadastros(){
     valueInput.addEventListener('input',()=>formatMarketValueInput(valueInput));
     let quickPaste=null;
     let manualImageTouched=false;
-    const pasteCtrl=bindPaste(p,undefined,notify,{onManualChange:()=>{manualImageTouched=true;quickPaste?.cancelAutoPhoto?.()}});
+    const pasteCtrl=bindPaste(p,undefined,notify,{asPlayerSticker:true,onManualChange:()=>{manualImageTouched=true;quickPaste?.cancelAutoPhoto?.()}});
     if(edit&&!hasImageLoaded('jogadores',edit)){
       const editTarget=edit;
       pasteCtrl.setLoading(true);
