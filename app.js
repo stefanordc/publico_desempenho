@@ -6774,11 +6774,19 @@ function renderGameForm(){
       input.scrollIntoView?.({block:'nearest',behavior:'smooth'});
       return true;
     };
+    const focusFirstGoal=()=>{
+      if(!lineup[side].clubId)return false;
+      const input=goalCombos[0]?.input;
+      if(!input)return false;
+      input.focus();
+      input.scrollIntoView?.({block:'nearest',behavior:'smooth'});
+      return true;
+    };
 
     updateHeader();
     renderGoalsList();
     if(lineup[side].clubId)ensureClubPlayerImages(lineup[side].clubId);
-    sideControllers[side]={setClub,setIgnoredState,renderGoalsList,syncLineupValidation,assignSlot,applyParsedSide,focusFirstPendingGoal};
+    sideControllers[side]={setClub,setIgnoredState,renderGoalsList,syncLineupValidation,assignSlot,applyParsedSide,focusFirstPendingGoal,focusFirstGoal};
   }
 
   setupTeamPanel('casa');
@@ -7084,6 +7092,22 @@ function renderGameForm(){
   posCasaInput.addEventListener('change',checkPositionConflictsUI);
   posForaInput.addEventListener('input',checkPositionConflictsUI);
   posForaInput.addEventListener('change',checkPositionConflictsUI);
+  posForaInput.addEventListener('keydown',e=>{
+    if(e.key!=='Tab'||e.shiftKey)return;
+    const focused=
+      sideControllers.casa?.focusFirstPendingGoal()
+      || sideControllers.fora?.focusFirstPendingGoal()
+      || sideControllers.casa?.focusFirstGoal()
+      || sideControllers.fora?.focusFirstGoal();
+    if(focused){e.preventDefault();return}
+    const hasAutoLineup=
+      lineup.casa.starters.some(s=>s.jogador_id)
+      || lineup.fora.starters.some(s=>s.jogador_id);
+    if(hasAutoLineup){
+      const submitBtn=form.querySelector('button[type="submit"]');
+      if(submitBtn){e.preventDefault();submitBtn.focus();submitBtn.scrollIntoView?.({block:'nearest',behavior:'smooth'})}
+    }
+  });
   f.oninput=preview;
   preview();
   checkPositionConflictsUI();
