@@ -5839,6 +5839,13 @@ function renderGameForm(){
     const assigned=st.goals.filter(g=>g.jogador_id).reduce((acc,g)=>acc+g.gols,0);
     return assigned===target;
   };
+  const areSideAssistsComplete=side=>{
+    const st=lineup[side];
+    const score=sideScore(side);
+    if(score<=0)return false;
+    const assigned=st.assists.filter(a=>a.jogador_id).reduce((acc,a)=>acc+a.assistencias,0);
+    return assigned===score;
+  };
   function preview(){
     const v=values(),cap=capacity(v),manual=activeEditId?get('jogos',activeEditId)?.ocupacao_manual:null,occ=manual!=null?Number(manual):v.publico!==''&&cap?Number(v.publico)*100/cap:null;
     $('#capacity').textContent=cap?fmt(cap):'—';
@@ -6336,7 +6343,7 @@ function renderGameForm(){
         },true,{
           includeAll:false,
           autoSelectOnBlur:true,
-          advance:({trigger}={})=>{
+          advance:({justSelected,trigger}={})=>{
             if(trigger==='tab'){
               qtyInput.focus();
               qtyInput.select?.();
@@ -6348,7 +6355,11 @@ function renderGameForm(){
                 nextInput.focus();
                 return true;
               }
+              if(side==='casa'&&areSideAssistsComplete('casa')&&sideControllers.fora?.focusFirstPendingAssist())return true;
               return false;
+            }
+            if(side==='casa'&&areSideAssistsComplete('casa')&&(justSelected||sideScore('casa')<=1)){
+              if(sideControllers.fora?.focusFirstPendingAssist())return true;
             }
             return false;
           },
@@ -6356,21 +6367,37 @@ function renderGameForm(){
           onClear:()=>{st.assists[idx].jogador_id='';updateRowPlayerMeta(row,'');updateBadges()}
         });
         assistCombos.push(c);
+        if(side==='casa'){
+          c.input.addEventListener('keydown',e=>{
+            if(e.key==='Tab'&&!e.shiftKey&&!c.hidden.value&&!c.input.value.trim()){
+              if(sideControllers.fora?.focusFirstPendingAssist())e.preventDefault();
+            }
+          });
+          qtyInput.addEventListener('keydown',e=>{
+            if(e.key==='Tab'&&!e.shiftKey&&idx===st.assists.length-1){
+              if(sideControllers.fora?.focusFirstPendingAssist())e.preventDefault();
+            }
+          });
+        }
         qtyInput.addEventListener('input',()=>{
           if(qtyInput.value==='')return;
           const n=Number(qtyInput.value);
           if(!Number.isInteger(n)||n<1)return;
+          const wasComplete=areSideAssistsComplete(side);
           const maxAllowed=Math.max(1,sideScore(side));
           st.assists[idx].assistencias=Math.min(maxAllowed,n);
           const targetIdx=renderAssistsList(idx);
+          if(side==='casa'&&!wasComplete&&areSideAssistsComplete('casa')&&sideControllers.fora?.focusFirstPendingAssist())return;
           const refreshed=assistsListEl.querySelectorAll('.goal-row input[type="number"]')[targetIdx>=0?targetIdx:idx];
           if(refreshed){refreshed.focus();refreshed.select?.()}
         });
         qtyInput.addEventListener('change',()=>{
+          const wasComplete=areSideAssistsComplete(side);
           const n=Number(qtyInput.value);
           const maxAllowed=Math.max(1,sideScore(side));
           st.assists[idx].assistencias=Number.isInteger(n)&&n>=1?Math.min(maxAllowed,n):1;
           renderAssistsList(idx);
+          if(side==='casa'&&!wasComplete&&areSideAssistsComplete('casa'))sideControllers.fora?.focusFirstPendingAssist();
         });
       });
       updateBadges();
@@ -6700,11 +6727,22 @@ function renderGameForm(){
       return true;
     };
 
+    const focusFirstPendingAssist=()=>{
+      if(!lineup[side].clubId)return false;
+      const idx=lineup[side].assists.findIndex(a=>!a.jogador_id);
+      if(idx<0)return false;
+      const input=assistCombos[idx]?.input;
+      if(!input)return false;
+      input.focus();
+      input.scrollIntoView?.({block:'nearest',behavior:'smooth'});
+      return true;
+    };
+
     updateHeader();
     renderGoalsList();
     renderAssistsList();
     if(lineup[side].clubId)ensureClubPlayerImages(lineup[side].clubId);
-    sideControllers[side]={setClub,setIgnoredState,renderGoalsList,renderAssistsList,syncLineupValidation,assignSlot,applyParsedSide,focusFirstPendingGoal};
+    sideControllers[side]={setClub,setIgnoredState,renderGoalsList,renderAssistsList,syncLineupValidation,assignSlot,applyParsedSide,focusFirstPendingGoal,focusFirstPendingAssist};
   }
 
   setupTeamPanel('casa');
