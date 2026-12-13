@@ -410,6 +410,7 @@ button.danger{background:#dc2626;color:#fff;border:1px solid #ef4444}
 .team-ignored-box strong{color:var(--text)}
 .team-ignored-box p{margin:0;color:var(--muted)}
 .unreg-club{color:var(--muted);font-style:italic}
+.pasted-stadium-hint{display:block;margin-top:5px;font-size:11.5px;color:var(--danger);line-height:1.35}
 
 @media(max-width:680px){
   .phase-editor-top,.future-import-meta,.future-unmatched-item{grid-template-columns:1fr}
