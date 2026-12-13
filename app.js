@@ -2,7 +2,7 @@ import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2
 const db=createClient('https://lxggztyjninjgqftybsm.supabase.co','sb_publishable_GRAtXExUZ1pT16zp6f9n6Q_4hWuteww');
 const $=s=>document.querySelector(s), content=$('#content'), fmt=(n,d=0)=>Number(n).toLocaleString('pt-BR',{minimumFractionDigits:d,maximumFractionDigits:d}), pct=n=>fmt(n,2)+'%', esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const coreTables=['campeonatos','clubes','estadios','jogos'];
-const extendedTables=['jogadores','jogo_jogadores','jogo_gols','estadio_clubes','jogador_vinculos'];
+const extendedTables=['jogadores','jogo_jogadores','jogo_gols','jogo_assistencias','estadio_clubes','jogador_vinculos'];
 const futureTables=['campeonato_fases','jogos_futuros'];
 const tables=[...coreTables,...extendedTables,...futureTables];
 const CAMP_FORMATS=[{value:'mata_mata',label:'Mata-mata'},{value:'pontos_corridos',label:'Pontos corridos'},{value:'misto',label:'Misto'}];
@@ -840,7 +840,7 @@ function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedP
   pasteInput.addEventListener('keydown',onKey);
   return {loadCurrentQueueItem,syncProgress,cancelAutoPhoto};
 }
-let data=Object.fromEntries(tables.map(t=>[t,[]])), page='home', reg='campeonatos', audience='clubes', perf='geral', jogosTab='realizados', jogosAutoRound=true, edit=null, image=null, user=null, filter={camp:'',year:'',club:'',round:'',metric:'media',lineup:'with'}, futureFilter={camp:'',season:'',round:'',club:''}, postponedFilter={camp:'',season:'',club:''}, futurePage=1, postponedPage=1, futureStaging=null, pendingFuturePrefill=null, lineupBatchQueue=null, lineupBatchSeq=0, initialLineupPasteMode='single', busy=false, schemaPending=false, futureSchemaPending=false, jogosView='list';
+let data=Object.fromEntries(tables.map(t=>[t,[]])), page='home', reg='campeonatos', audience='clubes', perf='geral', jogosTab='realizados', jogosAutoRound=true, edit=null, image=null, user=null, filter={camp:'',year:'',club:'',round:'',metric:'media',lineup:'with'}, futureFilter={camp:'',season:'',round:'',club:''}, postponedFilter={camp:'',season:'',club:''}, futurePage=1, postponedPage=1, futureStaging=null, pendingFuturePrefill=null, lineupBatchQueue=null, lineupBatchSeq=0, initialLineupPasteMode='single', busy=false, schemaPending=false, futureSchemaPending=false, assistSchemaPending=false, jogosView='list';
 let pendingBgSaves=0, optimisticSeq=0, bgSaveErrors=[], activePlayersView=null, pendingFormRestore=null, pendingGameRestore=null;
 const BG_SAVE_CONCURRENCY=4;
 let activeBgSaves=0, bgSaveQueue=[];
@@ -1271,6 +1271,7 @@ function schemaNoticeMessage(){
   const msgs=[];
   if(schemaPending)msgs.push('Execute o arquivo migration_jogadores_escalacoes.sql no SQL Editor do Supabase para habilitar jogadores, escalações e posições.');
   if(futureSchemaPending)msgs.push('Execute o arquivo migration_jogos_futuros_fases.sql no SQL Editor do Supabase para habilitar formatos/fases de campeonatos, jogos futuros e jogos adiados.');
+  if(assistSchemaPending)msgs.push('Execute o arquivo migration_assistencias.sql no SQL Editor do Supabase para habilitar o registro de assistências.');
   return msgs.join('\n');
 }
 const LAZY_IMAGE_TABLES=new Set(['jogadores','estadios']);
@@ -1278,7 +1279,8 @@ const TABLE_FETCH_CONFIG={
   jogadores:{select:'id,user_id,nome_popular,nome_completo,posicao,data_nascimento,nacionalidade,valor_mercado,clube_id,numero_camisa,created_at',pageSize:1000},
   estadios:{select:'id,user_id,nome,pais,clube_id,capacidade',pageSize:1000},
   jogo_jogadores:{select:'id,jogo_id,clube_id,jogador_id,lado,tipo,substituido,ordem',pageSize:1000},
-  jogo_gols:{select:'id,jogo_id,clube_id,jogador_id,lado,gols',pageSize:1000}
+  jogo_gols:{select:'id,jogo_id,clube_id,jogador_id,lado,gols',pageSize:1000},
+  jogo_assistencias:{select:'id,jogo_id,clube_id,jogador_id,lado,assistencias',pageSize:1000}
 };
 const IDB_NAME='pd-cache-v1', IDB_VERSION=1;
 let idbPromise=null;
@@ -1503,6 +1505,7 @@ async function fetchTableFast(t){
   while(true){
     const {data:r,error,count}=await db.from(t).select(sel,{count:'exact'}).order('id').range(0,pageSize-1);
     if(error){
+      if(t==='jogo_assistencias'&&isMissingTableError(error)){assistSchemaPending=true;return []}
       if(extendedTables.includes(t)&&isMissingTableError(error)){schemaPending=true;return []}
       if(futureTables.includes(t)&&isMissingTableError(error)){futureSchemaPending=true;return []}
       if(sel!=='*'&&isMissingColumnError(error)){sel='*';continue}
@@ -1569,12 +1572,14 @@ function isUserEditingForm(){
 async function load(){
   schemaPending=false;
   futureSchemaPending=false;
+  assistSchemaPending=false;
   const result=await Promise.all(tables.map(async t=>[t,await fetchTableFast(t)]));
   const pendingPlayers=(data.jogadores||[]).filter(p=>p._pending);
   const pendingGames=(data.jogos||[]).filter(g=>g._pending);
   const pendingGameIds=new Set(pendingGames.map(g=>g.id));
   const pendingLineups=(data.jogo_jogadores||[]).filter(r=>r._pending||pendingGameIds.has(r.jogo_id));
   const pendingGoals=(data.jogo_gols||[]).filter(r=>r._pending||pendingGameIds.has(r.jogo_id));
+  const pendingAssists=(data.jogo_assistencias||[]).filter(r=>r._pending||pendingGameIds.has(r.jogo_id));
   data=Object.fromEntries(result);
   for(const t of LAZY_IMAGE_TABLES){
     for(const row of data[t]||[]){
@@ -1589,6 +1594,7 @@ async function load(){
     data.jogos=[...data.jogos.map(g=>byId.get(g.id)||g),...pendingGames.filter(g=>!data.jogos.some(x=>x.id===g.id))];
     data.jogo_jogadores=[...data.jogo_jogadores.filter(r=>!pendingGameIds.has(r.jogo_id)),...pendingLineups];
     data.jogo_gols=[...data.jogo_gols.filter(r=>!pendingGameIds.has(r.jogo_id)),...pendingGoals];
+    data.jogo_assistencias=[...(data.jogo_assistencias||[]).filter(r=>!pendingGameIds.has(r.jogo_id)),...pendingAssists];
   }
   scheduleCachePersist(tables);
   updateConnectionStatus();
@@ -3039,6 +3045,7 @@ function getPlayerLinkedGamesMap(){
   };
   for(const r of data.jogo_jogadores||[])link(r.jogador_id,r.jogo_id);
   for(const g of data.jogo_gols||[])link(g.jogador_id,g.jogo_id);
+  for(const a of data.jogo_assistencias||[])link(a.jogador_id,a.jogo_id);
   for(const j of data.jogos||[]){
     if(j.tecnico_casa_id)link(j.tecnico_casa_id,j.id);
     if(j.tecnico_fora_id)link(j.tecnico_fora_id,j.id);
@@ -3064,7 +3071,8 @@ function applyLocalDelete(t,ids){
   }else if(t==='jogos'){
     data.jogo_jogadores=(data.jogo_jogadores||[]).filter(r=>!idSet.has(r.jogo_id));
     data.jogo_gols=(data.jogo_gols||[]).filter(r=>!idSet.has(r.jogo_id));
-    touched.push('jogo_jogadores','jogo_gols');
+    data.jogo_assistencias=(data.jogo_assistencias||[]).filter(r=>!idSet.has(r.jogo_id));
+    touched.push('jogo_jogadores','jogo_gols','jogo_assistencias');
   }else if(t==='jogadores'){
     for(const id of idSet)selectedPlayerIds.delete(id);
     if(lastSelectedPlayerId&&idSet.has(lastSelectedPlayerId))lastSelectedPlayerId=null;
@@ -4544,6 +4552,9 @@ function buildInitialLineupState(gameId,homeId,awayId,gameObj,override=null){
     const savedGoals=override?.goalRows
       ? override.goalRows.filter(r=>r.lado===side).map(r=>({jogador_id:r.jogador_id,gols:Number(r.gols)||1}))
       : (gameId?data.jogo_gols.filter(r=>r.jogo_id===gameId&&r.lado===side).map(r=>({jogador_id:r.jogador_id,gols:Number(r.gols)||1})):[]);
+    const savedAssists=override?.assistRows
+      ? override.assistRows.filter(r=>r.lado===side).map(r=>({jogador_id:r.jogador_id,assistencias:Number(r.assistencias)||1}))
+      : (gameId?(data.jogo_assistencias||[]).filter(r=>r.jogo_id===gameId&&r.lado===side).map(r=>({jogador_id:r.jogador_id,assistencias:Number(r.assistencias)||1})):[]);
     const savedCoachId=(gameId||override)?(side==='casa'?(gameObj?.tecnico_casa_id??''):(gameObj?.tecnico_fora_id??'')):defaultCoachForClub(clubId);
     return {
       clubId:clubId||'',
@@ -4552,6 +4563,7 @@ function buildInitialLineupState(gameId,homeId,awayId,gameObj,override=null){
       subs:Array.from({length:6},(_,i)=>({jogador_id:savedSubs[i]?.jogador_id??'',substituido:Boolean(savedSubs[i]?.substituido)})),
       coachId:savedCoachId,
       goals:savedGoals,
+      assists:savedAssists,
       ownGoals:Number(side==='casa'?(gameObj?.gols_contra_casa??0):(gameObj?.gols_contra_fora??0))||0
     };
   };
@@ -4580,6 +4592,28 @@ function reconcileSideGoals(st,score,editedIndex=-1){
   while(sum<target){st.goals.push({jogador_id:'',gols:1});sum++}
   return editedIndex;
 }
+function reconcileSideAssists(st,score,editedIndex=-1){
+  const maxTotal=Math.max(0,score);
+  if(maxTotal===0){st.assists=[];return -1}
+  for(const r of st.assists){r.assistencias=Math.max(1,Math.min(maxTotal,Number.isInteger(r.assistencias)?r.assistencias:1))}
+  let sum=st.assists.reduce((acc,r)=>acc+r.assistencias,0);
+  while(sum>maxTotal){
+    let idx=-1;
+    for(let i=st.assists.length-1;i>=0;i--){if(i!==editedIndex&&!st.assists[i].jogador_id){idx=i;break}}
+    if(idx>=0){sum-=st.assists[idx].assistencias;st.assists.splice(idx,1);if(editedIndex>idx)editedIndex--;continue}
+    let dropIdx=-1;
+    for(let i=st.assists.length-1;i>=0;i--){if(i!==editedIndex){dropIdx=i;break}}
+    if(dropIdx>=0){
+      const excess=sum-maxTotal;
+      if(st.assists[dropIdx].assistencias>excess){st.assists[dropIdx].assistencias-=excess;sum=maxTotal}
+      else{sum-=st.assists[dropIdx].assistencias;st.assists.splice(dropIdx,1);if(editedIndex>dropIdx)editedIndex--}
+      continue;
+    }
+    st.assists[0].assistencias=maxTotal;sum=maxTotal;editedIndex=0;
+  }
+  while(sum<maxTotal){st.assists.push({jogador_id:'',assistencias:1});sum++}
+  return editedIndex;
+}
 function refreshGameListIfVisible(){
   if(page==='jogos'&&jogosView==='list'){
     if(jogosTab==='realizados'&&content.querySelector('#game-list'))renderGameList();
@@ -4603,7 +4637,7 @@ function findMatchingFutureGameForSaved(gamePayload,explicitFutureId=null){
     &&(!isMisto||roundKey(jf.rodada)===rKey)
   )||null;
 }
-function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,futureGameId=null}){
+function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,assistRows=[],futureGameId=null}){
   const wasEdit=Boolean(editId);
   const ocupacao=gamePayload.capacidade?(Number(gamePayload.publico)*100/Number(gamePayload.capacidade)):0;
   const vencedor_id=Number(gamePayload.gols_casa)>Number(gamePayload.gols_fora)
@@ -4615,20 +4649,24 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
   const prevGame=wasEdit?get('jogos',editId):null;
   const prevLineup=wasEdit?data.jogo_jogadores.filter(r=>r.jogo_id===editId):[];
   const prevGoals=wasEdit?data.jogo_gols.filter(r=>r.jogo_id===editId):[];
+  const prevAssists=wasEdit?(data.jogo_assistencias||[]).filter(r=>r.jogo_id===editId):[];
   const matchedFuture=!wasEdit?findMatchingFutureGameForSaved(gamePayload,futureGameId):null;
 
   const optimisticGame={...(prevGame||{}),...gamePayload,adiado:false,id:tempId,ocupacao:prevGame?.ocupacao_manual??ocupacao,vencedor_id,_pending:true};
   const optimisticLineup=lineupRows.map((r,i)=>({...r,id:`${tempId}-lj-${++optimisticSeq}-${i}`,jogo_id:tempId,_pending:true}));
   const optimisticGoals=goalRows.map((r,i)=>({...r,id:`${tempId}-lg-${++optimisticSeq}-${i}`,jogo_id:tempId,_pending:true}));
+  const optimisticAssists=assistRows.map((r,i)=>({...r,id:`${tempId}-la-${++optimisticSeq}-${i}`,jogo_id:tempId,_pending:true}));
 
   if(wasEdit){
     data.jogos=data.jogos.map(j=>j.id===editId?optimisticGame:j);
     data.jogo_jogadores=[...data.jogo_jogadores.filter(r=>r.jogo_id!==editId),...optimisticLineup];
     data.jogo_gols=[...data.jogo_gols.filter(r=>r.jogo_id!==editId),...optimisticGoals];
+    data.jogo_assistencias=[...(data.jogo_assistencias||[]).filter(r=>r.jogo_id!==editId),...optimisticAssists];
   }else{
     data.jogos=[...data.jogos,optimisticGame];
     data.jogo_jogadores=[...data.jogo_jogadores,...optimisticLineup];
     data.jogo_gols=[...data.jogo_gols,...optimisticGoals];
+    data.jogo_assistencias=[...(data.jogo_assistencias||[]),...optimisticAssists];
     if(matchedFuture){
       data.jogos_futuros=(data.jogos_futuros||[]).filter(jf=>jf.id!==matchedFuture.id);
     }
@@ -4644,14 +4682,16 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
     try{
       let savedGame=null;
       if(wasEdit){
-        const [updRes,delLineupRes,delGoalsRes]=await Promise.all([
+        const [updRes,delLineupRes,delGoalsRes,delAssistsRes]=await Promise.all([
           db.from('jogos').update(gamePayload).eq('id',editId).select('*').single(),
           db.from('jogo_jogadores').delete().eq('jogo_id',editId),
-          db.from('jogo_gols').delete().eq('jogo_id',editId)
+          db.from('jogo_gols').delete().eq('jogo_id',editId),
+          (!assistSchemaPending||assistRows.length||prevAssists.length)?db.from('jogo_assistencias').delete().eq('jogo_id',editId):Promise.resolve({error:null})
         ]);
         if(updRes.error)throw updRes.error;
         if(delLineupRes.error)throw delLineupRes.error;
         if(delGoalsRes.error)throw delGoalsRes.error;
+        if(delAssistsRes.error&&!(isMissingTableError(delAssistsRes.error)&&!assistRows.length))throw delAssistsRes.error;
         savedGame=updRes.data;
       }else{
         const {data:row,error}=await db.from('jogos').insert(gamePayload).select('*').single();
@@ -4662,24 +4702,29 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
       }
       const lineupPayload=lineupRows.map(r=>({...r,jogo_id:savedGame.id}));
       const goalPayload=goalRows.map(r=>({...r,jogo_id:savedGame.id}));
-      const [lineupRes,goalsRes]=await Promise.all([
+      const assistPayload=assistRows.map(r=>({...r,jogo_id:savedGame.id}));
+      const [lineupRes,goalsRes,assistsRes]=await Promise.all([
         lineupPayload.length?db.from('jogo_jogadores').insert(lineupPayload).select('*'):Promise.resolve({data:[],error:null}),
-        goalPayload.length?db.from('jogo_gols').insert(goalPayload).select('*'):Promise.resolve({data:[],error:null})
+        goalPayload.length?db.from('jogo_gols').insert(goalPayload).select('*'):Promise.resolve({data:[],error:null}),
+        assistPayload.length?db.from('jogo_assistencias').insert(assistPayload).select('*'):Promise.resolve({data:[],error:null})
       ]);
       if(lineupRes.error)throw lineupRes.error;
       if(goalsRes.error)throw goalsRes.error;
+      if(assistsRes.error)throw assistsRes.error;
       if(matchedFuture){
         try{await db.from('jogos_futuros').delete().eq('id',matchedFuture.id)}catch{}
       }
 
       const savedLineup=lineupRes.data||lineupPayload;
       const savedGoals=goalsRes.data||goalPayload;
+      const savedAssists=assistsRes.data||assistPayload;
       let replaced=false;
       data.jogos=data.jogos.map(j=>{if(j.id===tempId){replaced=true;return savedGame}return j});
       if(!replaced&&!data.jogos.some(j=>j.id===savedGame.id))data.jogos=[...data.jogos,savedGame];
       data.jogo_jogadores=[...data.jogo_jogadores.filter(r=>r.jogo_id!==tempId&&r.jogo_id!==savedGame.id),...savedLineup];
       data.jogo_gols=[...data.jogo_gols.filter(r=>r.jogo_id!==tempId&&r.jogo_id!==savedGame.id),...savedGoals];
-      scheduleCachePersist(matchedFuture?['jogos','jogo_jogadores','jogo_gols','jogos_futuros']:['jogos','jogo_jogadores','jogo_gols']);
+      data.jogo_assistencias=[...(data.jogo_assistencias||[]).filter(r=>r.jogo_id!==tempId&&r.jogo_id!==savedGame.id),...savedAssists];
+      scheduleCachePersist(matchedFuture?['jogos','jogo_jogadores','jogo_gols','jogo_assistencias','jogos_futuros']:['jogos','jogo_jogadores','jogo_gols','jogo_assistencias']);
       refreshGameListIfVisible();
       renderPositionConflicts();
     }catch(e){
@@ -4688,20 +4733,25 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
         data.jogos=data.jogos.map(j=>j.id===editId?prevGame:j);
         data.jogo_jogadores=[...data.jogo_jogadores.filter(r=>r.jogo_id!==editId),...prevLineup];
         data.jogo_gols=[...data.jogo_gols.filter(r=>r.jogo_id!==editId),...prevGoals];
+        data.jogo_assistencias=[...(data.jogo_assistencias||[]).filter(r=>r.jogo_id!==editId),...prevAssists];
       }else{
         data.jogos=data.jogos.filter(j=>j.id!==tempId);
         data.jogo_jogadores=data.jogo_jogadores.filter(r=>r.jogo_id!==tempId);
         data.jogo_gols=data.jogo_gols.filter(r=>r.jogo_id!==tempId);
+        data.jogo_assistencias=(data.jogo_assistencias||[]).filter(r=>r.jogo_id!==tempId);
         if(matchedFuture&&!(data.jogos_futuros||[]).some(jf=>jf.id===matchedFuture.id)){
           data.jogos_futuros=[...(data.jogos_futuros||[]),matchedFuture];
         }
       }
       const isUnregClubSchemaErr=(!gamePayload.casa_id||!gamePayload.fora_id)&&(e.code==='23502'||isMissingColumnError(e));
-      const msg=isUnregClubSchemaErr
-        ?'Execute o arquivo migration_formatos_clube_avulso.sql no SQL Editor do Supabase antes de salvar partidas com clube não cadastrado.'
-        :isMissingTableError(e)||e.code==='PGRST204'||/column .* does not exist|schema cache/i.test(e.message||'')
-          ?'Execute os arquivos de migração SQL no SQL Editor do Supabase antes de salvar partidas.'
-          :(e.message||'Não foi possível salvar a partida.');
+      const isAssistSchemaErr=assistRows.length>0&&isMissingTableError(e);
+      const msg=isAssistSchemaErr
+        ?'Execute o arquivo migration_assistencias.sql no SQL Editor do Supabase antes de salvar assistências.'
+        :isUnregClubSchemaErr
+          ?'Execute o arquivo migration_formatos_clube_avulso.sql no SQL Editor do Supabase antes de salvar partidas com clube não cadastrado.'
+          :isMissingTableError(e)||e.code==='PGRST204'||/column .* does not exist|schema cache/i.test(e.message||'')
+            ?'Execute os arquivos de migração SQL no SQL Editor do Supabase antes de salvar partidas.'
+            :(e.message||'Não foi possível salvar a partida.');
       bgSaveErrors=[...bgSaveErrors,{
         id:`bgerr-${++optimisticSeq}`,
         type:'game',
@@ -4711,7 +4761,8 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
         futureGameId:matchedFuture?.id||null,
         gamePayload:{...gamePayload},
         lineupRows:lineupRows.map(r=>({...r})),
-        goalRows:goalRows.map(r=>({...r}))
+        goalRows:goalRows.map(r=>({...r})),
+        assistRows:assistRows.map(r=>({...r}))
       }];
       renderBgErrors();
       renderPositionConflicts();
@@ -4742,7 +4793,7 @@ function retryBgGameSave(errId){
   bgSaveErrors=bgSaveErrors.filter(e=>e.id!==errId);
   renderBgErrors();
   notify(`Reenviando "${err.label}" em segundo plano…`);
-  enqueueBackgroundGameSave({editId:err.editId,gamePayload:err.gamePayload,lineupRows:err.lineupRows,goalRows:err.goalRows,futureGameId:err.futureGameId||null});
+  enqueueBackgroundGameSave({editId:err.editId,gamePayload:err.gamePayload,lineupRows:err.lineupRows,goalRows:err.goalRows,assistRows:err.assistRows||[],futureGameId:err.futureGameId||null});
   refreshGameListIfVisible();
 }
 function loadBgFailedGame(errId){
@@ -4753,7 +4804,7 @@ function loadBgFailedGame(errId){
   page='jogos';
   jogosView='form';
   edit=err.editId||null;
-  pendingGameRestore={editId:err.editId,gamePayload:{...err.gamePayload},lineupRows:err.lineupRows,goalRows:err.goalRows};
+  pendingGameRestore={editId:err.editId,gamePayload:{...err.gamePayload},lineupRows:err.lineupRows,goalRows:err.goalRows,assistRows:err.assistRows||[]};
   render();
   notify(`Dados da partida "${err.label}" reabertos no formulário para revisão.`,true);
 }
@@ -4961,10 +5012,10 @@ function startLineupBatch(games,{defaultCampId='',defaultRodada='',returnToTab=n
   notify(`Sequência iniciada com ${total} ${total===1?'jogo':'jogos'}! Preenchendo 1 de ${total}: ${first.casaRaw||'Casa'} x ${first.foraRaw||'Fora'}.${extraNote?' '+extraNote:''}`);
   window.scrollTo({top:0,behavior:'smooth'});
 }
-function saveGameWithLineup(gamePayload,lineupRows,goalRows,{futureGameId=null,returnToTab=null,batchItemId=null,editIdOverride=null}={}){
+function saveGameWithLineup(gamePayload,lineupRows,goalRows,{assistRows=[],futureGameId=null,returnToTab=null,batchItemId=null,editIdOverride=null}={}){
   const editId=editIdOverride??(edit||null);
   const wasEdit=Boolean(editId);
-  enqueueBackgroundGameSave({editId,gamePayload,lineupRows,goalRows,futureGameId});
+  enqueueBackgroundGameSave({editId,gamePayload,lineupRows,goalRows,assistRows,futureGameId});
   edit=null;image=null;pendingFuturePrefill=null;
 
   if(batchItemId&&lineupBatchQueue?.items?.length){
@@ -6016,9 +6067,9 @@ function renderGameForm(){
     const st=lineup[side];
     return [...st.starters.map(s=>s.jogador_id),...st.subs.map(s=>s.jogador_id)].filter(Boolean);
   }
-  function participatingPlayerOptions(side,excludeIndex=-1){
+  function participatingPlayerOptions(side,excludeIndex=-1,listKey='goals'){
     const ids=new Set(participatingPlayerIds(side));
-    const used=new Set(lineup[side].goals.filter((_,i)=>i!==excludeIndex).map(g=>g.jogador_id).filter(Boolean));
+    const used=new Set((lineup[side][listKey]||[]).filter((_,i)=>i!==excludeIndex).map(g=>g.jogador_id).filter(Boolean));
     return [...ids]
       .filter(id=>!used.has(id))
       .map(id=>get('jogadores',id))
@@ -6077,6 +6128,13 @@ function renderGameForm(){
           <label>${ownGoalLabel}<input type="number" name="gols_contra_${side}" min="0" step="1" value="${esc(lineup[side].ownGoals)}"></label>
         </div>
       </div>
+      <div class="lineup-section">
+        <div class="lineup-section-head">
+          <h4>Assistências</h4>
+          <span class="lineup-badge" data-assists-badge>0 assistências</span>
+        </div>
+        <div class="lineup-list" data-assists-list></div>
+      </div>
       </div>
     `;
 
@@ -6088,10 +6146,12 @@ function renderGameForm(){
     const subsListEl=panelEl.querySelector('[data-subs-list]');
     const coachSlotEl=panelEl.querySelector('[data-coach-slot]');
     const goalsListEl=panelEl.querySelector('[data-goals-list]');
+    const assistsListEl=panelEl.querySelector('[data-assists-list]');
     const startersBadge=panelEl.querySelector('[data-starters-badge]');
     const subsBadge=panelEl.querySelector('[data-subs-badge]');
     const coachBadge=panelEl.querySelector('[data-coach-badge]');
     const goalsBadge=panelEl.querySelector('[data-goals-badge]');
+    const assistsBadge=panelEl.querySelector('[data-assists-badge]');
     const formationInput=panelEl.querySelector(`input[name="formacao_${side}"]`);
     const ownGoalInput=panelEl.querySelector(`input[name="gols_contra_${side}"]`);
     const starterCombos=[];
@@ -6104,6 +6164,8 @@ function renderGameForm(){
     let coachRowEl=null;
     let goalCombos=[];
     let goalRowsEls=[];
+    let assistCombos=[];
+    let assistRowsEls=[];
 
     formationInput.addEventListener('input',()=>{lineup[side].formation=formationInput.value});
 
@@ -6139,6 +6201,18 @@ function renderGameForm(){
       }else{
         goalsBadge.textContent=`${assigned}/${target} atribuído${target===1?'':'s'}`;
         goalsBadge.className='lineup-badge '+(assigned===target?'ok':'warn');
+      }
+
+      const assignedAssists=st.assists.filter(a=>a.jogador_id).reduce((acc,a)=>acc+a.assistencias,0);
+      if(score===0){
+        assistsBadge.textContent='Sem gols';
+        assistsBadge.className='lineup-badge ok';
+      }else if(assignedAssists>score){
+        assistsBadge.textContent=`${assignedAssists}/${score} excede o placar`;
+        assistsBadge.className='lineup-badge warn';
+      }else{
+        assistsBadge.textContent=`${assignedAssists}/${score} ${assignedAssists===1?'informada':'informadas'}`;
+        assistsBadge.className='lineup-badge '+(assignedAssists>0?'ok':'');
       }
     };
 
@@ -6227,6 +6301,82 @@ function renderGameForm(){
       return nextFocus;
     };
 
+    const renderAssistsList=(focusIdx=-1)=>{
+      const st=lineup[side];
+      const score=sideScore(side);
+      const nextFocus=reconcileSideAssists(st,score,focusIdx);
+      const participating=new Set(participatingPlayerIds(side));
+      st.assists.forEach(a=>{if(a.jogador_id&&!participating.has(a.jogador_id))a.jogador_id=''});
+      assistsListEl.innerHTML='';
+      assistCombos=[];
+      assistRowsEls=[];
+      if(!st.assists.length){
+        const empty=document.createElement('div');
+        empty.className='goal-empty';
+        empty.textContent='Informe os gols no placar para registrar as assistências.';
+        assistsListEl.append(empty);
+        updateBadges();
+        return -1;
+      }
+      st.assists.forEach((a,idx)=>{
+        const row=document.createElement('div');
+        row.className='goal-row';
+        const key=`${side}_assist_${idx}`;
+        const items=participatingPlayerOptions(side,idx,'assists');
+        const ap=a.jogador_id?get('jogadores',a.jogador_id):null;
+        row.innerHTML=`<span class="lineup-num">${idx+1}.</span><span class="lineup-meta-avatar" data-player-avatar>${playerAvatarMarkup(ap)}</span><span class="lineup-meta-shirt" data-player-shirt>${playerShirtMarkup(ap)}</span>${comboBox(key,items,a.jogador_id,true,'Autor da assistência (opcional)')}<input type="number" min="1" max="${Math.max(1,score)}" step="1" value="${esc(a.assistencias)}" aria-label="Quantidade de assistências do autor ${idx+1}">`;
+        assistsListEl.append(row);
+        assistRowsEls.push(row);
+        const qtyInput=row.querySelector('input[type="number"]');
+        const c=bindCombo(row,key,()=>participatingPlayerOptions(side,idx,'assists'),id=>{
+          st.assists[idx].jogador_id=id;
+          updateRowPlayerMeta(row,id);
+          assistCombos.forEach((ac,ai)=>{if(ai!==idx)ac.validateSelection()});
+          updateBadges();
+        },true,{
+          includeAll:false,
+          autoSelectOnBlur:true,
+          advance:({trigger}={})=>{
+            if(trigger==='tab'){
+              qtyInput.focus();
+              qtyInput.select?.();
+              return true;
+            }
+            if(trigger==='enter'){
+              const nextInput=assistCombos[idx+1]?.input;
+              if(nextInput){
+                nextInput.focus();
+                return true;
+              }
+              return false;
+            }
+            return false;
+          },
+          emptyText:()=>participatingPlayerIds(side).length?'Nenhum outro jogador escalado':'Escale os jogadores primeiro',
+          onClear:()=>{st.assists[idx].jogador_id='';updateRowPlayerMeta(row,'');updateBadges()}
+        });
+        assistCombos.push(c);
+        qtyInput.addEventListener('input',()=>{
+          if(qtyInput.value==='')return;
+          const n=Number(qtyInput.value);
+          if(!Number.isInteger(n)||n<1)return;
+          const maxAllowed=Math.max(1,sideScore(side));
+          st.assists[idx].assistencias=Math.min(maxAllowed,n);
+          const targetIdx=renderAssistsList(idx);
+          const refreshed=assistsListEl.querySelectorAll('.goal-row input[type="number"]')[targetIdx>=0?targetIdx:idx];
+          if(refreshed){refreshed.focus();refreshed.select?.()}
+        });
+        qtyInput.addEventListener('change',()=>{
+          const n=Number(qtyInput.value);
+          const maxAllowed=Math.max(1,sideScore(side));
+          st.assists[idx].assistencias=Number.isInteger(n)&&n>=1?Math.min(maxAllowed,n):1;
+          renderAssistsList(idx);
+        });
+      });
+      updateBadges();
+      return nextFocus;
+    };
+
     const syncLineupValidation=()=>{
       starterCombos.forEach((c,i)=>{c.validateSelection();if(!c.hidden.value)lineup[side].starters[i].jogador_id='';updateRowPlayerMeta(starterRows[i],lineup[side].starters[i].jogador_id)});
       subCombos.forEach((c,i)=>{
@@ -6252,6 +6402,12 @@ function renderGameForm(){
       });
       if(goalChanged)renderGoalsList();
       else goalCombos.forEach((gc,i)=>{gc.validateSelection();updateRowPlayerMeta(goalRowsEls[i],lineup[side].goals[i]?.jogador_id)});
+      let assistChanged=false;
+      lineup[side].assists.forEach(a=>{
+        if(a.jogador_id&&!participating.has(a.jogador_id)){a.jogador_id='';assistChanged=true}
+      });
+      if(assistChanged)renderAssistsList();
+      else assistCombos.forEach((ac,i)=>{ac.validateSelection();updateRowPlayerMeta(assistRowsEls[i],lineup[side].assists[i]?.jogador_id)});
       updateBadges();
     };
 
@@ -6511,8 +6667,10 @@ function renderGameForm(){
       }
       updateRowPlayerMeta(coachRowEl,lineup[side].coachId);
       lineup[side].goals.forEach(g=>{g.jogador_id=''});
+      lineup[side].assists.forEach(a=>{a.jogador_id=''});
       updateHeader();
       renderGoalsList();
+      renderAssistsList();
       if(lineup[side].clubId)ensureClubPlayerImages(lineup[side].clubId);
     };
 
@@ -6524,7 +6682,7 @@ function renderGameForm(){
       ignoredBoxEl.hidden=!active;
       if(active){
         titleEl.innerHTML=`<div><small>${sideLabel} · clube não cadastrado</small><h3>${esc(ignoredName)}</h3></div>`;
-        ignoredBoxEl.innerHTML=`<strong>Escalação ignorada</strong><p><strong>${esc(ignoredName)}</strong> não está cadastrado em Clubes. Como o campeonato é <strong>${esc(campLabel||'Mata-mata / Misto')}</strong>, apenas o placar será registrado para este lado — formação, escalação e autores dos gols serão ignorados. Se o clube existir no cadastro com outro nome, selecione-o no campo ${sideLabel} acima.</p>`;
+        ignoredBoxEl.innerHTML=`<strong>Escalação ignorada</strong><p><strong>${esc(ignoredName)}</strong> não está cadastrado em Clubes. Como o campeonato é <strong>${esc(campLabel||'Mata-mata / Misto')}</strong>, apenas o placar será registrado para este lado — formação, escalação, gols e assistências serão ignorados. Se o clube existir no cadastro com outro nome, selecione-o no campo ${sideLabel} acima.</p>`;
       }else{
         ignoredBoxEl.innerHTML='';
         updateHeader();
@@ -6544,8 +6702,9 @@ function renderGameForm(){
 
     updateHeader();
     renderGoalsList();
+    renderAssistsList();
     if(lineup[side].clubId)ensureClubPlayerImages(lineup[side].clubId);
-    sideControllers[side]={setClub,setIgnoredState,renderGoalsList,syncLineupValidation,assignSlot,applyParsedSide,focusFirstPendingGoal};
+    sideControllers[side]={setClub,setIgnoredState,renderGoalsList,renderAssistsList,syncLineupValidation,assignSlot,applyParsedSide,focusFirstPendingGoal};
   }
 
   setupTeamPanel('casa');
@@ -6830,10 +6989,10 @@ function renderGameForm(){
       else publicInput.focus();
     }else stadium.input.focus();
   });
-  f.elements.namedItem('gols_casa').addEventListener('input',()=>{sideControllers.casa.renderGoalsList();preview()});
-  f.elements.namedItem('gols_casa').addEventListener('change',()=>{sideControllers.casa.renderGoalsList();preview()});
-  f.elements.namedItem('gols_fora').addEventListener('input',()=>{sideControllers.fora.renderGoalsList();preview()});
-  f.elements.namedItem('gols_fora').addEventListener('change',()=>{sideControllers.fora.renderGoalsList();preview()});
+  f.elements.namedItem('gols_casa').addEventListener('input',()=>{sideControllers.casa.renderGoalsList();sideControllers.casa.renderAssistsList();preview()});
+  f.elements.namedItem('gols_casa').addEventListener('change',()=>{sideControllers.casa.renderGoalsList();sideControllers.casa.renderAssistsList();preview()});
+  f.elements.namedItem('gols_fora').addEventListener('input',()=>{sideControllers.fora.renderGoalsList();sideControllers.fora.renderAssistsList();preview()});
+  f.elements.namedItem('gols_fora').addEventListener('change',()=>{sideControllers.fora.renderGoalsList();sideControllers.fora.renderAssistsList();preview()});
   form.querySelector('[data-new-stadium]').onclick=()=>openStadiumDialog(homeCombo.hidden.value,campCombo.hidden.value,row=>{
     stadium.choose(options('estadios').find(option=>option.id===row.id));
     rememberStadiumAliasIfNeeded(row.id);
@@ -7247,7 +7406,7 @@ function renderGameForm(){
     if(casaId&&!formacaoCasa)return fail('Informe a formação tática do time mandante.');
     if(foraId&&!formacaoFora)return fail('Informe a formação tática do time visitante.');
 
-    const lineupRows=[], goalRows=[];
+    const lineupRows=[], goalRows=[], assistRows=[];
     for(const side of ['casa','fora']){
       const clubId=side==='casa'?casaId:foraId;
       if(!clubId)continue;
@@ -7303,6 +7462,22 @@ function renderGameForm(){
         }
       }
 
+      const activeAssists=st.assists.filter(a=>a.jogador_id);
+      const assisterSet=new Set();
+      let sumAssists=0;
+      const participantSetForAssists=new Set(allTeamPlayerIds);
+      for(const a of activeAssists){
+        if(!participantSetForAssists.has(a.jogador_id))return fail(`${label}: apenas jogadores escalados na partida podem ser informados como autores de assistência.`);
+        if(assisterSet.has(a.jogador_id))return fail(`${label}: não repita o mesmo autor de assistência; informe a quantidade total de assistências na mesma linha.`);
+        if(!Number.isInteger(a.assistencias)||a.assistencias<1)return fail(`${label}: informe uma quantidade válida de assistências para cada autor.`);
+        assisterSet.add(a.jogador_id);
+        sumAssists+=a.assistencias;
+        assistRows.push({clube_id:clubId,jogador_id:a.jogador_id,lado:side,assistencias:a.assistencias});
+      }
+      if(sumAssists>expectedGoals){
+        return fail(`${label}: o total de assistências (${sumAssists}) não pode ser maior que os gols do clube (${expectedGoals}).`);
+      }
+
       st.starters.forEach((s,idx)=>lineupRows.push({clube_id:clubId,jogador_id:s.jogador_id,lado:side,tipo:'titular',substituido:Boolean(s.substituido),ordem:idx+1}));
       st.subs.filter(s=>s.jogador_id).forEach((s,idx)=>lineupRows.push({clube_id:clubId,jogador_id:s.jogador_id,lado:side,tipo:'reserva',substituido:Boolean(s.substituido),ordem:idx+1}));
     }
@@ -7345,7 +7520,7 @@ function renderGameForm(){
     }
     const hasAdiadoColumn=data.jogos.some(j=>Object.prototype.hasOwnProperty.call(j,'adiado'))||Boolean(activeEditId&&get('jogos',activeEditId)?.adiado);
     if(hasAdiadoColumn)gamePayload.adiado=false;
-    const saveOpts={futureGameId:activeFutureGameId,returnToTab,batchItemId:isBatchMode?activeBatchItem.id:null,editIdOverride:activeEditId};
+    const saveOpts={assistRows,futureGameId:activeFutureGameId,returnToTab,batchItemId:isBatchMode?activeBatchItem.id:null,editIdOverride:activeEditId};
     if(gamePayload.publico>cap&&(activeEditId?get('jogos',activeEditId)?.ocupacao_manual:null)==null){
       $('#warning-text').textContent=`A ocupação calculada é ${pct(gamePayload.publico*100/cap)}. Deseja salvar mesmo assim?`;
       const dialog=$('#warning');
@@ -7772,18 +7947,19 @@ function roundPositionCharts(clubId,games){
   }
 }
 function clubScorersTable(clubId,games){
-  const gameIds=new Set(games.map(j=>j.id)),goals=new Map();
+  const gameIds=new Set(games.map(j=>j.id)),goals=new Map(),assists=new Map();
   for(const g of data.jogo_gols)if(g.clube_id===clubId&&gameIds.has(g.jogo_id))goals.set(g.jogador_id,(goals.get(g.jogador_id)||0)+Number(g.gols));
+  for(const a of data.jogo_assistencias||[])if(a.clube_id===clubId&&gameIds.has(a.jogo_id))assists.set(a.jogador_id,(assists.get(a.jogador_id)||0)+Number(a.assistencias));
   const played=new Map();
   for(const r of data.jogo_jogadores)if(r.clube_id===clubId&&gameIds.has(r.jogo_id)){if(!played.has(r.jogador_id))played.set(r.jogador_id,new Set());played.get(r.jogador_id).add(r.jogo_id)}
-  // Elenco atual + quem atuou ou marcou pelo clube no filtro.
-  const ids=new Set([...data.jogadores.filter(p=>p.clube_id===clubId).map(p=>p.id),...data.jogo_jogadores.filter(r=>r.clube_id===clubId&&gameIds.has(r.jogo_id)).map(r=>r.jogador_id),...goals.keys()]);
+  // Elenco atual + quem atuou, marcou ou deu assistência pelo clube no filtro.
+  const ids=new Set([...data.jogadores.filter(p=>p.clube_id===clubId).map(p=>p.id),...data.jogo_jogadores.filter(r=>r.clube_id===clubId&&gameIds.has(r.jogo_id)).map(r=>r.jogador_id),...goals.keys(),...assists.keys()]);
   const rows=[...ids].map(id=>get('jogadores',id)).filter(p=>p&&p.posicao!=='Técnico').map(p=>{
-    const gols=goals.get(p.id)||0,jogos=played.get(p.id)?.size||0;
-    return {values:{camisa:p.numero_camisa,nome:p.nome_popular,posicao:p.posicao,jogos,gols},cells:[p.numero_camisa??'—',`<span class="player-cell">${img(p)||`<span class="player-blank" data-lazy-player-cell="${esc(p.id)}" aria-hidden="true"></span>`}${esc(p.nome_popular)}</span>`,esc(p.posicao||'—'),fmt(jogos),fmt(gols)]};
+    const gols=goals.get(p.id)||0,assistencias=assists.get(p.id)||0,jogos=played.get(p.id)?.size||0;
+    return {values:{camisa:p.numero_camisa,nome:p.nome_popular,posicao:p.posicao,jogos,gols,assistencias},cells:[p.numero_camisa??'—',`<span class="player-cell">${img(p)||`<span class="player-blank" data-lazy-player-cell="${esc(p.id)}" aria-hidden="true"></span>`}${esc(p.nome_popular)}</span>`,esc(p.posicao||'—'),fmt(jogos),fmt(gols),fmt(assistencias)]};
   });
-  const columns=[['camisa','Camisa','number'],['nome','Jogador','string'],['posicao','Posição','string'],['jogos','Jogos','number'],['gols','Gols','number']].map(([key,label,type])=>({key,label,type,defaultDir:key==='gols'||key==='jogos'?'desc':'asc',className:key==='nome'||key==='posicao'?'col-left':''}));
-  sectionHeading('Jogadores e gols');
+  const columns=[['camisa','Camisa','number'],['nome','Jogador','string'],['posicao','Posição','string'],['jogos','Jogos','number'],['gols','Gols','number'],['assistencias','Assistências','number']].map(([key,label,type])=>({key,label,type,defaultDir:key==='gols'||key==='jogos'||key==='assistencias'?'desc':'asc',className:key==='nome'||key==='posicao'?'col-left':''}));
+  sectionHeading('Jogadores, gols e assistências');
   const renderScorers=()=>{
     const prev=content.querySelector('#club-scorers');
     const {panel:tp}=sortableTable({id:'club-scorers',columns,rows,sort:scorerSort,onSort:next=>{scorerSort=next;renderScorers()}});
