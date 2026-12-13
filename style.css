@@ -347,7 +347,7 @@ button.danger{background:#dc2626;color:#fff;border:1px solid #ef4444}
 .phase-empty-hint{font-size:12.5px;color:var(--muted)}
 .phase-editor-error{padding:9px 11px;border:1px solid var(--danger);border-radius:8px;background:rgba(243,175,117,.12);color:var(--danger);font-size:12.5px;font-weight:550}
 .format-pill{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;border:1px solid var(--line);background:var(--surface2);color:var(--muted);font-size:12px;font-weight:600}
-.format-pill.is-mata_mata,.format-pill.is-fases,.format-pill.is-misto{border-color:var(--accent);color:var(--accent)}
+.format-pill.is-mata_mata,.format-pill.is-misto{border-color:var(--accent);color:var(--accent)}
 
 .round-filter-group{flex:1.4;min-width:280px}
 .round-filter-group label{width:100%}
@@ -405,6 +405,11 @@ button.danger{background:#dc2626;color:#fff;border:1px solid #ef4444}
 .lineup-reimport-details summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--muted);user-select:none}
 .lineup-reimport-details summary:hover{color:var(--accent)}
 .lineup-reimport-body{margin-top:10px}
+.team-panel.is-ignored{border-style:dashed;opacity:.92}
+.team-ignored-box{padding:14px;border:1px dashed var(--line);border-radius:9px;background:var(--bg);display:grid;gap:6px;font-size:13px;color:var(--muted);line-height:1.5}
+.team-ignored-box strong{color:var(--text)}
+.team-ignored-box p{margin:0;color:var(--muted)}
+.unreg-club{color:var(--muted);font-style:italic}
 
 @media(max-width:680px){
   .phase-editor-top,.future-import-meta,.future-unmatched-item{grid-template-columns:1fr}
