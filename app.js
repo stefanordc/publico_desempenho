@@ -1638,6 +1638,196 @@ function renderPositionConflicts(){
   };
   bindConflictEditLinks(el);
 }
+function isoDaysBetween(fromIso,toIso){
+  if(!fromIso||!toIso)return 0;
+  const [fy,fm,fd]=String(fromIso).slice(0,10).split('-').map(Number);
+  const [ty,tm,td]=String(toIso).slice(0,10).split('-').map(Number);
+  if(!fy||!fm||!fd||!ty||!tm||!td)return 0;
+  return Math.floor((Date.UTC(ty,tm-1,td)-Date.UTC(fy,fm-1,fd))/86400000);
+}
+function getOverdueGames(today=todayIso()){
+  const filled=gamesWithLineupSet();
+  const out=[];
+  for(const j of data.jogos||[]){
+    if(!j||j._pending||!j.data||j.data>=today)continue;
+    if(isGamePostponed(j,filled))continue;
+    const missingLineup=!filled.has(j.id);
+    const missingAttendance=(Number(j.publico)||0)===0;
+    if(!missingLineup&&!missingAttendance)continue;
+    const reasons=[];
+    if(missingLineup)reasons.push('Sem escalação');
+    if(missingAttendance)reasons.push('Sem público (0)');
+    out.push({
+      game:j,
+      missingLineup,
+      missingAttendance,
+      reasons,
+      daysLate:Math.max(1,isoDaysBetween(j.data,today))
+    });
+  }
+  return out.sort((a,b)=>a.game.data.localeCompare(b.game.data)||a.game.id.localeCompare(b.game.id));
+}
+const OVERDUE_POPUP_STORAGE_KEY='pd-overdue-popup-v1';
+let overduePopupCheckedOnAccess=false;
+function readOverduePopupState(){
+  try{
+    const raw=JSON.parse(localStorage.getItem(OVERDUE_POPUP_STORAGE_KEY)||'{}');
+    return raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
+  }catch{return {}}
+}
+function writeOverduePopupState(state){
+  try{localStorage.setItem(OVERDUE_POPUP_STORAGE_KEY,JSON.stringify(state||{}))}catch{}
+}
+function evaluateOverduePopup(overdue,prevState,today=todayIso()){
+  const nextState={};
+  const triggeredFirst=[];
+  const triggeredWeek=[];
+  for(const item of overdue){
+    const id=item.game.id;
+    const prev=prevState&&prevState[id]&&typeof prevState[id]==='object'?prevState[id]:null;
+    if(!prev||!prev.firstShownAt){
+      triggeredFirst.push(item);
+      nextState[id]={firstShownAt:today,weekShownAt:null};
+    }else if(!prev.weekShownAt&&isoDaysBetween(prev.firstShownAt,today)>=7&&item.daysLate>=7){
+      triggeredWeek.push(item);
+      nextState[id]={firstShownAt:prev.firstShownAt,weekShownAt:today};
+    }else{
+      nextState[id]={firstShownAt:prev.firstShownAt,weekShownAt:prev.weekShownAt||null};
+    }
+  }
+  return {
+    nextState,
+    triggeredFirst,
+    triggeredWeek,
+    shouldPopup:triggeredFirst.length>0||triggeredWeek.length>0
+  };
+}
+function updateOverdueNotificationUI(){
+  const btn=$('#notif-btn');
+  const badge=$('#notif-badge');
+  if(!btn||!badge)return;
+  const overdue=getOverdueGames();
+  const count=overdue.length;
+  btn.classList.toggle('has-alerts',count>0);
+  badge.hidden=count===0;
+  badge.textContent=count>99?'99+':String(count);
+  const label=count
+    ? `${count} ${count===1?'jogo atrasado':'jogos atrasados'} (sem escalação ou sem público) — clique para ver`
+    : 'Notificações · nenhum jogo atrasado';
+  btn.title=label;
+  btn.setAttribute('aria-label',label);
+}
+function openOverdueGamesDialog({autoTriggered=false,triggeredMap=null}={}){
+  document.querySelector('#overdue-games-dialog')?.remove();
+  const overdue=getOverdueGames();
+  const dialog=document.createElement('dialog');
+  dialog.id='overdue-games-dialog';
+  dialog.className='overdue-dialog';
+  const trigMap=triggeredMap||new Map();
+  const ordered=overdue.slice().sort((a,b)=>{
+    const ta=trigMap.has(a.game.id)?0:1;
+    const tb=trigMap.has(b.game.id)?0:1;
+    return ta-tb||a.game.data.localeCompare(b.game.data)||a.game.id.localeCompare(b.game.id);
+  });
+  const hasMissingAttendance=ordered.some(it=>it.missingAttendance);
+  const hasMissingLineup=ordered.some(it=>it.missingLineup);
+  const countText=`${fmt(ordered.length)} ${ordered.length===1?'jogo atrasado':'jogos atrasados'}`;
+  const subtitle=autoTriggered
+    ? 'Jogos realizados em data anterior a hoje que ainda estão sem escalação ou com público igual a 0.'
+    : ordered.length
+      ? `${countText} com data anterior a hoje aguardando preenchimento de escalação ou público.`
+      : 'Todos os jogos realizados antes de hoje já estão com escalação e público preenchidos.';
+
+  const listHtml=ordered.length
+    ? `<div class="overdue-list">${ordered.map(it=>{
+        const g=it.game;
+        const trig=trigMap.get(g.id)||'';
+        const matchLabel=`${gameClubName(g,'casa')} ${fmt(g.gols_casa)} × ${fmt(g.gols_fora)} ${gameClubName(g,'fora')}`;
+        const campLabel=g.campeonato_id?name('campeonatos',g.campeonato_id):'Campeonato';
+        const daysLabel=it.daysLate===1?'há 1 dia':`há ${fmt(it.daysLate)} dias`;
+        const focusField=!it.missingLineup&&it.missingAttendance?'publico':'';
+        const trigTag=trig==='week'
+          ? '<span class="overdue-tag is-week">Lembrete (+7 dias)</span>'
+          : trig==='first'
+            ? '<span class="overdue-tag is-new">Novo aviso</span>'
+            : '';
+        const reasonTags=it.reasons.map(r=>`<span class="overdue-tag">${esc(r)}</span>`).join('');
+        return `<div class="overdue-item${trig?' is-triggered':''}">
+          <div class="overdue-item-main">
+            <div class="overdue-item-title">${esc(matchLabel)}</div>
+            <div class="overdue-item-meta"><span>${esc(campLabel)}</span><span>·</span><span>Rodada ${esc(g.rodada||'—')}</span><span>·</span><span>${date(g.data)} (${esc(daysLabel)})</span></div>
+            <div class="overdue-badges">${trigTag}${reasonTags}</div>
+          </div>
+          <div class="overdue-item-actions">
+            <button type="button" data-overdue-edit="${esc(g.id)}" data-overdue-focus="${esc(focusField)}">Editar jogo</button>
+          </div>
+        </div>`;
+      }).join('')}</div>`
+    : '<div class="empty">Tudo em dia! Nenhum jogo atrasado no momento.</div>';
+
+  dialog.innerHTML=`
+    <div class="dialog-header">
+      <div>
+        <h2>${autoTriggered?`Jogos atrasados (${fmt(ordered.length)})`:'Notificações · Jogos atrasados'}</h2>
+        <p>${esc(subtitle)}</p>
+      </div>
+      <button type="button" class="secondary dialog-close" aria-label="Fechar">×</button>
+    </div>
+    ${listHtml}
+    <div class="overdue-dialog-footer">
+      <div class="actions" style="margin:0">
+        ${hasMissingAttendance?'<button type="button" class="secondary" data-go-zero-attendance>Ver sem público em Jogos</button>':''}
+        ${hasMissingLineup?'<button type="button" class="secondary" data-go-no-lineup>Ver sem escalação em Jogos</button>':''}
+      </div>
+      <button type="button" class="secondary" data-close-overdue>Fechar</button>
+    </div>
+  `;
+  document.body.append(dialog);
+  dialog.querySelector('.dialog-close').onclick=()=>dialog.close();
+  dialog.querySelector('[data-close-overdue]').onclick=()=>dialog.close();
+  dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close()});
+  dialog.querySelectorAll('[data-overdue-edit]').forEach(btn=>{
+    btn.onclick=()=>{
+      const gid=btn.dataset.overdueEdit;
+      const focusField=btn.dataset.overdueFocus||'';
+      dialog.close();
+      openGameEdit(gid,focusField);
+    };
+  });
+  dialog.querySelector('[data-go-zero-attendance]')?.addEventListener('click',()=>{
+    dialog.close();
+    page='jogos';jogosView='list';jogosTab='realizados';edit=null;image=null;
+    jogosAutoRound=false;
+    filter={camp:'',year:'',club:'',round:'',metric:'media',lineup:'all',attendance:'zero'};
+    gamePage=1;
+    render();
+  });
+  dialog.querySelector('[data-go-no-lineup]')?.addEventListener('click',()=>{
+    dialog.close();
+    page='jogos';jogosView='list';jogosTab='realizados';edit=null;image=null;
+    jogosAutoRound=false;
+    filter={camp:'',year:'',club:'',round:'',metric:'media',lineup:'without',attendance:'all'};
+    gamePage=1;
+    render();
+  });
+  dialog.showModal();
+}
+function maybeShowOverduePopupOnAccess(){
+  if(overduePopupCheckedOnAccess)return;
+  overduePopupCheckedOnAccess=true;
+  const overdue=getOverdueGames();
+  updateOverdueNotificationUI();
+  const prevState=readOverduePopupState();
+  const evalRes=evaluateOverduePopup(overdue,prevState,todayIso());
+  writeOverduePopupState(evalRes.nextState);
+  if(!evalRes.shouldPopup)return;
+  if(document.querySelector('dialog[open]'))return;
+  const triggeredMap=new Map();
+  for(const it of evalRes.triggeredFirst)triggeredMap.set(it.game.id,'first');
+  for(const it of evalRes.triggeredWeek)triggeredMap.set(it.game.id,'week');
+  openOverdueGamesDialog({autoTriggered:true,triggeredMap});
+}
+$('#notif-btn')?.addEventListener('click',()=>openOverdueGamesDialog({autoTriggered:false}));
 function theme(v){document.documentElement.dataset.theme=v;localStorage.setItem('pd-theme',v);$('#theme').value=v}theme(localStorage.getItem('pd-theme')==='light'?'light':'dark');$('#theme').onchange=e=>theme(e.target.value);
 function setSidebarPinned(pinned){
   document.documentElement.dataset.sidebar=pinned?'pinned':'auto';
@@ -2012,6 +2202,7 @@ async function load(){
   scheduleCachePersist(tables);
   updateConnectionStatus();
   renderPositionConflicts();
+  updateOverdueNotificationUI();
 }
 async function ensureAuthSession(){
   let {data:d,error}=await db.auth.getSession();
@@ -2056,6 +2247,7 @@ async function start(){
     }else if(dataFingerprint()!==beforeFp&&!isUserEditingForm()){
       render({replaceUrl:true});
     }
+    maybeShowOverduePopupOnAccess();
   }catch(e){
     syncingInBackground=false;
     $('#status').textContent='Falha na conexão';
@@ -2146,7 +2338,7 @@ window.addEventListener('popstate',()=>{
   syncingPopstate=false;
 });
 function navigate(p){selectedGameIds.clear();gamePage=1;futurePage=1;postponedPage=1;clubPage=1;playerPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';jogosTab='realizados';jogosAutoRound=true;pendingFuturePrefill=null;lineupBatchQueue=null;initialLineupPasteMode='single';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};perfSort={key:'p',dir:'desc'};clubStatsId='';clubList={camp:'',season:'current'};clubCardPage=1;campViewId='';campTab='classificacao';campCardPage=1;campStandingsState={season:'',round:'',autoRound:true,gamesScope:'round',futuresScope:'round'};campLeaderFilter={season:'',club:'',pos:'',query:''};jogadoresTab='artilharia';jogadoresFilter={season:'current',camp:'',club:'',pos:'',query:''};duplasMode='combined';page=p;edit=null;image=null;filter={camp:'',year:'',club:'',round:'',metric:'media',lineup:'with',attendance:'all'};const noticeMsg=schemaNoticeMessage();notify(noticeMsg,Boolean(noticeMsg));render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
-function render({replaceUrl=false}={}){activePlayersView=null;syncUrl(replaceUrl);renderPositionConflicts();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#heading').textContent=names[page][0];$('#subtitle').textContent=names[page][1];document.title=`${names[page][0]} · Público & Desempenho`;({home, cadastros, jogos, clubes, campeonato, jogadores:jogadoresPage, analise, desempenho, danger}[page])()}
+function render({replaceUrl=false}={}){activePlayersView=null;syncUrl(replaceUrl);renderPositionConflicts();updateOverdueNotificationUI();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#heading').textContent=names[page][0];$('#subtitle').textContent=names[page][1];document.title=`${names[page][0]} · Público & Desempenho`;({home, cadastros, jogos, clubes, campeonato, jogadores:jogadoresPage, analise, desempenho, danger}[page])()}
 function tabs(items,value,fn){const div=document.createElement('div');div.className='tabs';items.forEach(([id,label])=>{const b=document.createElement('button');b.textContent=label;b.classList.toggle('active',id===value);b.onclick=()=>fn(id);div.append(b)});content.append(div)}
 function panel(html){const el=document.createElement('div');el.className='panel';el.innerHTML=html;content.append(el);return el}
 function metrics(items){const el=document.createElement('div');el.className='metrics';el.innerHTML=items.map(([label,value,extra])=>{const tip=extra?.title?` title="${esc(extra.title)}"`:'';const sub=extra?.sub?`<small${tip}>${esc(extra.sub)}</small>`:'';return `<div class="metric"${tip}><span>${esc(label)}</span><strong>${esc(value)}</strong>${sub}</div>`}).join('');content.append(el)}
