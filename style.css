@@ -166,6 +166,7 @@ button[type=submit]:focus{outline:2px solid var(--text);outline-offset:2px}
 th.col-left .sort-btn{justify-content:flex-start}
 .table-check{display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:4px}
 .table-check input[type=checkbox]{width:16px;height:16px;min-height:0;padding:0;margin:0;accent-color:var(--accent);cursor:pointer}
+.table-select-all{width:16px;height:16px;min-height:0;padding:0;margin:0;accent-color:var(--accent);cursor:pointer;vertical-align:middle}
 .table-check input[type=checkbox]:disabled{cursor:default;opacity:.4}
 tbody tr.is-selected td{background:rgba(119,215,176,.1)}
 :root[data-theme=light] tbody tr.is-selected td{background:rgba(20,126,89,.09)}
