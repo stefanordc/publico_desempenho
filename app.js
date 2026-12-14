@@ -8004,16 +8004,16 @@ function renderGameList(){
   });
   const p=table(['Data','Campeonato','Rodada','Casa','Gols casa','Gols fora','Fora','Estádio','Público','Tx. ocupação','Vencedor','Adiado','Ações'],rows);p.id='game-list';
   const eligible=all.filter(j=>!j._pending&&!filled.has(j.id));
-  const postponeHeader=[...p.querySelectorAll('thead th')].find(th=>th.textContent.trim()==='Adiado');
-  if(postponeHeader){
+  const actionsHeader=[...p.querySelectorAll('thead th')].find(th=>th.textContent.trim()==='Ações');
+  if(actionsHeader){
     const selectAll=document.createElement('input');
     selectAll.type='checkbox';
-    selectAll.setAttribute('aria-label','Marcar todos os jogos filtrados como adiados');
-    selectAll.title='Marcar todos os jogos filtrados como adiados';
+    selectAll.setAttribute('aria-label','Selecionar todos os jogos');
+    selectAll.title='Selecionar todos os jogos';
     selectAll.disabled=!eligible.length||busy;
     selectAll.checked=eligible.length>0&&eligible.every(j=>Boolean(j.adiado));
     selectAll.onchange=()=>toggleAllFilteredGamesPostponed(selectAll.checked);
-    postponeHeader.append(' ',selectAll);
+    actionsHeader.prepend(selectAll);
   }
   if(previous)previous.replaceWith(p);
   bindActions(p,'jogos');
