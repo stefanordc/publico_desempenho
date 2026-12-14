@@ -8008,6 +8008,7 @@ function renderGameList(){
   if(actionsHeader){
     const selectAll=document.createElement('input');
     selectAll.type='checkbox';
+    selectAll.className='table-select-all';
     selectAll.setAttribute('aria-label','Selecionar todos os jogos');
     selectAll.title='Selecionar todos os jogos';
     selectAll.disabled=!eligible.length||busy;
