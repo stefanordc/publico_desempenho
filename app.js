@@ -1783,6 +1783,7 @@ function openOverdueGamesDialog({autoTriggered=false,triggeredMap=null}={}){
     </div>
   `;
   document.body.append(dialog);
+  dialog.addEventListener('close',()=>dialog.remove());
   dialog.querySelector('.dialog-close').onclick=()=>dialog.close();
   dialog.querySelector('[data-close-overdue]').onclick=()=>dialog.close();
   dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close()});
