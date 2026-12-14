@@ -7955,6 +7955,37 @@ function renderGameForm(){
 }
 function pageWindow(total,requested,pageSize){const size=Math.max(1,Number(pageSize)||1),pages=Math.max(1,Math.ceil(total/size)),req=Number.isFinite(Number(requested))?Math.floor(Number(requested)):1,current=Math.min(pages,Math.max(1,req));return {pages,current,start:(current-1)*size,end:Math.min(total,current*size)}}
 function gamePageWindow(total,requested){return pageWindow(total,requested,GAME_PAGE_SIZE)}
+async function toggleAllFilteredGamesPostponed(nextAdiado){
+  if(busy)return;
+  const filled=gamesWithLineupSet();
+  const ids=filtered().filter(j=>!j._pending&&!filled.has(j.id)).map(j=>j.id);
+  if(!ids.length){
+    notify('Não há jogos elegíveis para atualizar neste filtro.',true);
+    return;
+  }
+  busy=true;
+  updateConnectionStatus();
+  try{
+    const {data:rows,error}=await db.from('jogos').update({adiado:Boolean(nextAdiado)}).in('id',ids).select('*');
+    if(error)throw error;
+    const updated=new Map((rows||[]).map(row=>[row.id,row]));
+    data.jogos=data.jogos.map(j=>updated.get(j.id)||j);
+    scheduleCachePersist(['jogos']);
+    render();
+    notify(nextAdiado
+      ?`${ids.length} jogo(s) marcado(s) como adiados.`
+      :`${ids.length} jogo(s) removido(s) da lista de adiados.`);
+  }catch(e){
+    const msg=(isMissingTableError(e)||isMissingColumnError(e))
+      ?'Execute o arquivo migration_jogos_futuros_fases.sql no SQL Editor do Supabase para marcar jogos como adiados.'
+      :(e.message||'Não foi possível atualizar os jogos.');
+    notify(msg,true);
+    render();
+  }finally{
+    busy=false;
+    updateConnectionStatus();
+  }
+}
 function renderGameList(){
   const previous=content.querySelector('#game-list');
   const filled=gamesWithLineupSet();
@@ -7972,6 +8003,18 @@ function renderGameList(){
     return [date(j.data),esc(name('campeonatos',j.campeonato_id)),esc(j.rodada),casaCell,fmt(j.gols_casa),fmt(j.gols_fora),foraCell,esc(name('estadios',j.estadio_id)),fmt(j.publico),`<span class="${j.ocupacao>100?'warn':''}">${pct(j.ocupacao)}</span>${j.ocupacao_manual!=null?' <small title="Valor editado manualmente">manual</small>':''}${j._pending?'':` <button type="button" class="secondary" data-occupancy="${esc(j.id)}" title="Editar taxa de ocupação" aria-label="Editar taxa de ocupação">✎</button>`}`,esc(gameWinnerLabel(j)),adiadoCell,j._pending?'<span class="saving-pill">Salvando…</span>':actions(j)];
   });
   const p=table(['Data','Campeonato','Rodada','Casa','Gols casa','Gols fora','Fora','Estádio','Público','Tx. ocupação','Vencedor','Adiado','Ações'],rows);p.id='game-list';
+  const eligible=all.filter(j=>!j._pending&&!filled.has(j.id));
+  const postponeHeader=[...p.querySelectorAll('thead th')].find(th=>th.textContent.trim()==='Adiado');
+  if(postponeHeader){
+    const selectAll=document.createElement('input');
+    selectAll.type='checkbox';
+    selectAll.setAttribute('aria-label','Marcar todos os jogos filtrados como adiados');
+    selectAll.title='Marcar todos os jogos filtrados como adiados';
+    selectAll.disabled=!eligible.length||busy;
+    selectAll.checked=eligible.length>0&&eligible.every(j=>Boolean(j.adiado));
+    selectAll.onchange=()=>toggleAllFilteredGamesPostponed(selectAll.checked);
+    postponeHeader.append(' ',selectAll);
+  }
   if(previous)previous.replaceWith(p);
   bindActions(p,'jogos');
   p.querySelectorAll('[data-occupancy]').forEach(b=>b.onclick=()=>openOccupancyDialog(b.dataset.occupancy));
