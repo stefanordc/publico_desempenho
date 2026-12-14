@@ -63,3 +63,6 @@ Ao usar **Vincular existente**, **Cadastrar** ou **Mover** em um jogador não id
 
 ### Versão 59
 Vínculo automático quando há um único candidato no clube: mesma camisa e nomes compatíveis (ex.: "Aitor Paredes" e "Paredes") ou nome completo idêntico ao do perfil. O vínculo é salvo sem perguntar. Para corrigir, troque o jogador no campo da escalação e salve o jogo: o vínculo passa a apontar para o jogador escolhido.
+
+### Versão 75
+Em Jogos Realizados, a primeira coluna tem um checkbox por linha; o do cabeçalho seleciona apenas os jogos exibidos na página atual (até 50), que podem ser excluídos em massa. O checkbox ao lado de Ações, que marcava todos os jogos filtrados como adiados, foi removido. A página Danger (`/danger`) exclui todos os jogos (realizados, adiados e futuros) de um campeonato em uma temporada, após digitar EXCLUIR.

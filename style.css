@@ -166,7 +166,6 @@ button[type=submit]:focus{outline:2px solid var(--text);outline-offset:2px}
 th.col-left .sort-btn{justify-content:flex-start}
 .table-check{display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:4px}
 .table-check input[type=checkbox]{width:16px;height:16px;min-height:0;padding:0;margin:0;accent-color:var(--accent);cursor:pointer}
-.table-select-all{width:16px;height:16px;min-height:0;padding:0;margin:0;accent-color:var(--accent);cursor:pointer;vertical-align:middle}
 .table-check input[type=checkbox]:disabled{cursor:default;opacity:.4}
 tbody tr.is-selected td{background:rgba(119,215,176,.1)}
 :root[data-theme=light] tbody tr.is-selected td{background:rgba(20,126,89,.09)}
@@ -481,3 +480,11 @@ td img.player-sticker{width:34px;height:34px;object-fit:contain;border-radius:0;
   .lineup-mode-switch{width:100%}
   .lineup-mode-btn{flex:1}
 }
+
+.bulk-bar[hidden]{display:none}
+#delete-games-dialog{width:min(560px,92vw);max-height:90vh;overflow:auto}
+.delete-games-list{max-height:220px;overflow:auto;margin:12px 0;padding:10px 12px 10px 28px;border:1px solid var(--line);border-radius:8px;font-size:13px;line-height:1.6}
+.danger-zone{border-color:#ef4444}
+.danger-zone .combo-options{max-height:220px}
+.danger-summary{color:var(--muted);font-size:13px}
+#game-list th:nth-child(2),#game-list td:nth-child(2){text-align:left}
