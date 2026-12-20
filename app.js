@@ -1231,6 +1231,8 @@ function bindQuickPlayerPaste(form,{multi=false,isPosPinned=()=>false,getPinnedP
 }
 let data=Object.fromEntries(tables.map(t=>[t,[]])), page='home', reg='campeonatos', audience='clubes', perf='geral', jogosTab='realizados', jogosAutoRound=true, edit=null, image=null, user=null, dangerFilter={camp:'',season:''}, filter={camp:'',year:'',club:'',round:'',metric:'media',lineup:'with',attendance:'all'}, futureFilter={camp:'',season:'',round:'',club:''}, postponedFilter={camp:'',season:'',club:''}, futurePage=1, postponedPage=1, futureStaging=null, pendingFuturePrefill=null, lineupBatchQueue=null, lineupBatchSeq=0, initialLineupPasteMode='single', busy=false, schemaPending=false, futureSchemaPending=false, assistSchemaPending=false, jogosView='list';
 let pendingBgSaves=0, optimisticSeq=0, bgSaveErrors=[], activePlayersView=null, pendingFormRestore=null, pendingGameRestore=null;
+let lastInsertedGame=null, returnToGameFormAfterEdit=false, editingBatchItemIndex=null;
+const inFlightGameSaves=new Map(), resolvedGameIds=new Map(), failedGameSaveErrIds=new Map();
 const BG_SAVE_CONCURRENCY=4;
 let activeBgSaves=0, bgSaveQueue=[];
 function drainBgSaveQueue(){
@@ -1474,9 +1476,14 @@ function notify(m,error=false){
   if(rect.bottom<20||rect.top>window.innerHeight)showToast(m,error);
 }
 function editGameHref(gameId){return `/jogos/editar/${encodeURIComponent(gameId)}`}
-function openGameEdit(gameId,focusField=''){
+function openGameEdit(gameId,focusField='',{preserveReturn=false}={}){
   const g=get('jogos',gameId);
   if(!g||g._pending)return;
+  if(!preserveReturn){
+    const fromInsertForm=page==='jogos'&&jogosView==='form'&&!edit;
+    returnToGameFormAfterEdit=fromInsertForm;
+    editingBatchItemIndex=null;
+  }
   page='jogos';
   jogosView='form';
   edit=gameId;
@@ -2292,7 +2299,10 @@ function applyRouteFromUrl(){
   const segs=rawPath.replace(/^\/+|\/+$/g,'').split('/').filter(Boolean).map(s=>decodeURIComponent(s).toLowerCase());
   const rawSegs=rawPath.replace(/^\/+|\/+$/g,'').split('/').filter(Boolean).map(s=>decodeURIComponent(s));
   const [p='',sub='']=segs;
-  edit=null;image=null;jogosView='list';pendingFuturePrefill=null;lineupBatchQueue=null;initialLineupPasteMode='single';
+  const keepInsertSession=p==='jogos'&&(sub==='inserir'||sub==='novo');
+  edit=null;image=null;jogosView='list';pendingFuturePrefill=null;initialLineupPasteMode='single';
+  returnToGameFormAfterEdit=false;editingBatchItemIndex=null;
+  if(!keepInsertSession){lineupBatchQueue=null;lastInsertedGame=null}
   if(!p||p==='home'||p==='visao-geral'||p==='index.html'){
     page='home';
   }else if(p==='cadastros'){
@@ -2339,7 +2349,7 @@ window.addEventListener('popstate',()=>{
   render();
   syncingPopstate=false;
 });
-function navigate(p){selectedGameIds.clear();gamePage=1;futurePage=1;postponedPage=1;clubPage=1;playerPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';jogosTab='realizados';jogosAutoRound=true;pendingFuturePrefill=null;lineupBatchQueue=null;initialLineupPasteMode='single';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};perfSort={key:'p',dir:'desc'};clubStatsId='';clubList={camp:'',season:'current'};clubCardPage=1;campViewId='';campTab='classificacao';campCardPage=1;campStandingsState={season:'',round:'',autoRound:true,gamesScope:'round',futuresScope:'round'};campLeaderFilter={season:'',club:'',pos:'',query:''};jogadoresTab='artilharia';jogadoresFilter={season:'current',camp:'',club:'',pos:'',query:''};duplasMode='combined';page=p;edit=null;image=null;filter={camp:'',year:'',club:'',round:'',metric:'media',lineup:'with',attendance:'all'};const noticeMsg=schemaNoticeMessage();notify(noticeMsg,Boolean(noticeMsg));render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
+function navigate(p){selectedGameIds.clear();gamePage=1;futurePage=1;postponedPage=1;clubPage=1;playerPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';jogosTab='realizados';jogosAutoRound=true;pendingFuturePrefill=null;lineupBatchQueue=null;lastInsertedGame=null;returnToGameFormAfterEdit=false;editingBatchItemIndex=null;initialLineupPasteMode='single';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};perfSort={key:'p',dir:'desc'};clubStatsId='';clubList={camp:'',season:'current'};clubCardPage=1;campViewId='';campTab='classificacao';campCardPage=1;campStandingsState={season:'',round:'',autoRound:true,gamesScope:'round',futuresScope:'round'};campLeaderFilter={season:'',club:'',pos:'',query:''};jogadoresTab='artilharia';jogadoresFilter={season:'current',camp:'',club:'',pos:'',query:''};duplasMode='combined';page=p;edit=null;image=null;filter={camp:'',year:'',club:'',round:'',metric:'media',lineup:'with',attendance:'all'};const noticeMsg=schemaNoticeMessage();notify(noticeMsg,Boolean(noticeMsg));render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
 function render({replaceUrl=false}={}){activePlayersView=null;syncUrl(replaceUrl);renderPositionConflicts();updateOverdueNotificationUI();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#heading').textContent=names[page][0];$('#subtitle').textContent=names[page][1];document.title=`${names[page][0]} · Público & Desempenho`;({home, cadastros, jogos, clubes, campeonato, jogadores:jogadoresPage, analise, desempenho, danger}[page])()}
 function tabs(items,value,fn){const div=document.createElement('div');div.className='tabs';items.forEach(([id,label])=>{const b=document.createElement('button');b.textContent=label;b.classList.toggle('active',id===value);b.onclick=()=>fn(id);div.append(b)});content.append(div)}
 function panel(html){const el=document.createElement('div');el.className='panel';el.innerHTML=html;content.append(el);return el}
@@ -3988,7 +3998,7 @@ function remove(t,id){
   dialog.showModal();
   cancelBtn.focus();
 }
-function bindActions(p,t){p.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{edit=b.dataset.edit;image=get(t,edit)?.imagem??null;if(t==='jogos')jogosView='form';render();window.scrollTo({top:0,behavior:'smooth'})});p.querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>remove(t,b.dataset.delete))}
+function bindActions(p,t){p.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{edit=b.dataset.edit;image=get(t,edit)?.imagem??null;if(t==='jogos'){jogosView='form';returnToGameFormAfterEdit=false;editingBatchItemIndex=null}render();window.scrollTo({top:0,behavior:'smooth'})});p.querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>remove(t,b.dataset.delete))}
 const actions=x=>`<button type="button" class="secondary" data-edit="${esc(x.id)}">Editar</button> <button type="button" class="secondary" data-delete="${esc(x.id)}">Excluir</button>`;
 function readCadastroPins(){try{const raw=JSON.parse(localStorage.getItem('pd-cadastro-pins:'+user?.id)||'{}');return {clubes:typeof raw.clubes==='string'?raw.clubes.trim():'',estadios:typeof raw.estadios==='string'?raw.estadios.trim():'',jogadores_clube:typeof raw.jogadores_clube==='string'&&get('clubes',raw.jogadores_clube)?raw.jogadores_clube:'',jogadores_posicao:typeof raw.jogadores_posicao==='string'&&PLAYER_POSITIONS.includes(raw.jogadores_posicao)?raw.jogadores_posicao:''}}catch{return {clubes:'',estadios:'',jogadores_clube:'',jogadores_posicao:''}}}
 function storeCadastroPins(pins){localStorage.setItem('pd-cadastro-pins:'+user?.id,JSON.stringify(pins))}
@@ -5303,6 +5313,93 @@ function findMatchingFutureGameForSaved(gamePayload,explicitFutureId=null){
     &&(!isMisto||roundKey(jf.rodada)===rKey)
   )||null;
 }
+function resolveTrackedGameId(rawId){
+  let id=rawId||null;
+  const seen=new Set();
+  while(id&&resolvedGameIds.has(id)&&!seen.has(id)){
+    seen.add(id);
+    id=resolvedGameIds.get(id);
+  }
+  return id;
+}
+function updateTrackedGameId(oldId,newId){
+  if(!oldId||!newId||oldId===newId)return;
+  resolvedGameIds.set(oldId,newId);
+  if(lastInsertedGame&&lastInsertedGame.id===oldId)lastInsertedGame={...lastInsertedGame,id:newId};
+  if(lineupBatchQueue?.items?.length){
+    for(const it of lineupBatchQueue.items){
+      if(it.savedGameId===oldId)it.savedGameId=newId;
+    }
+    if(lineupBatchQueue.lastSavedGameId===oldId)lineupBatchQueue.lastSavedGameId=newId;
+  }
+}
+function hasEditableTrackedGame(rawId){
+  if(!rawId)return false;
+  const id=resolveTrackedGameId(rawId);
+  if(inFlightGameSaves.has(id)||inFlightGameSaves.has(rawId))return true;
+  if(get('jogos',id))return true;
+  const errId=failedGameSaveErrIds.get(rawId)||failedGameSaveErrIds.get(id);
+  if(errId&&bgSaveErrors.some(e=>e.id===errId))return true;
+  return false;
+}
+function getLastSavedBatchTarget(q){
+  if(!q?.items?.length)return null;
+  if(q.lastSavedItemId){
+    const idx=q.items.findIndex(it=>it.id===q.lastSavedItemId&&it.status==='saved'&&hasEditableTrackedGame(it.savedGameId));
+    if(idx>=0)return {item:q.items[idx],index:idx};
+  }
+  for(let i=q.items.length-1;i>=0;i--){
+    const it=q.items[i];
+    if(it.status==='saved'&&hasEditableTrackedGame(it.savedGameId))return {item:it,index:i};
+  }
+  return null;
+}
+async function openRecentGameForEdit(rawGameId,{triggerBtn=null,batchItemIndex=null}={}){
+  if(!rawGameId)return;
+  let gameId=resolveTrackedGameId(rawGameId);
+  const inFlight=inFlightGameSaves.get(gameId)||inFlightGameSaves.get(rawGameId);
+  if(inFlight){
+    const prevText=triggerBtn?.textContent;
+    if(triggerBtn){
+      triggerBtn.disabled=true;
+      if(triggerBtn.dataset.batchJump===undefined)triggerBtn.textContent='Aguardando salvamento…';
+    }
+    notify('Aguardando o salvamento da partida ser concluído para abrir a edição…');
+    const res=await inFlight;
+    if(triggerBtn&&triggerBtn.isConnected){
+      triggerBtn.disabled=false;
+      if(triggerBtn.dataset.batchJump===undefined&&prevText!=null)triggerBtn.textContent=prevText;
+    }
+    if(page!=='jogos'||jogosView!=='form'||edit)return;
+    if(!res?.ok){
+      if(res?.errId&&bgSaveErrors.some(e=>e.id===res.errId)){
+        loadBgFailedGame(res.errId);
+      }else{
+        notify('Não foi possível abrir o último jogo pois o salvamento falhou.',true);
+      }
+      return;
+    }
+    gameId=res.id;
+  }
+  gameId=resolveTrackedGameId(gameId);
+  let g=get('jogos',gameId);
+  if(!g){
+    const errId=failedGameSaveErrIds.get(rawGameId)||failedGameSaveErrIds.get(gameId);
+    if(errId&&bgSaveErrors.some(e=>e.id===errId)){
+      loadBgFailedGame(errId);
+      return;
+    }
+    notify('A partida salva não foi encontrada para edição.',true);
+    return;
+  }
+  if(g._pending){
+    notify('A partida ainda está sendo salva. Tente novamente em instantes.',true);
+    return;
+  }
+  returnToGameFormAfterEdit=true;
+  editingBatchItemIndex=Number.isInteger(batchItemIndex)?batchItemIndex:null;
+  openGameEdit(gameId,'',{preserveReturn:true});
+}
 function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,assistRows=[],goalEventRows=[],futureGameId=null}){
   const wasEdit=Boolean(editId);
   const ocupacao=gamePayload.capacidade?(Number(gamePayload.publico)*100/Number(gamePayload.capacidade)):0;
@@ -5312,6 +5409,10 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
       ? (gamePayload.fora_id||null)
       : null;
   const tempId=wasEdit?editId:`temp-game-${++optimisticSeq}-${Date.now()}`;
+  const prevInFlight=inFlightGameSaves.get(tempId)||null;
+  let resolveSave=()=>{};
+  const savePromise=new Promise(r=>{resolveSave=r});
+  inFlightGameSaves.set(tempId,savePromise);
   const prevGame=wasEdit?get('jogos',editId):null;
   const prevLineup=wasEdit?data.jogo_jogadores.filter(r=>r.jogo_id===editId):[];
   const prevGoals=wasEdit?data.jogo_gols.filter(r=>r.jogo_id===editId):[];
@@ -5350,6 +5451,7 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
   bgSaveQueue.push(async()=>{
     let insertedId=null;
     try{
+      if(prevInFlight)await prevInFlight;
       let savedGame=null;
       if(wasEdit){
         const [updRes,delLineupRes,delGoalsRes,delAssistsRes,delEventsRes]=await Promise.all([
@@ -5401,9 +5503,13 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
       data.jogo_gols=[...data.jogo_gols.filter(r=>r.jogo_id!==tempId&&r.jogo_id!==savedGame.id),...savedGoals];
       data.jogo_assistencias=[...(data.jogo_assistencias||[]).filter(r=>r.jogo_id!==tempId&&r.jogo_id!==savedGame.id),...savedAssists];
       data.jogo_gol_eventos=[...(data.jogo_gol_eventos||[]).filter(r=>r.jogo_id!==tempId&&r.jogo_id!==savedGame.id),...savedEvents];
+      if(savedGame?.id&&savedGame.id!==tempId)updateTrackedGameId(tempId,savedGame.id);
+      failedGameSaveErrIds.delete(tempId);
+      if(savedGame?.id)failedGameSaveErrIds.delete(savedGame.id);
       scheduleCachePersist(matchedFuture?['jogos','jogo_jogadores','jogo_gols','jogo_assistencias','jogo_gol_eventos','jogos_futuros']:['jogos','jogo_jogadores','jogo_gols','jogo_assistencias','jogo_gol_eventos']);
       refreshGameListIfVisible();
       renderPositionConflicts();
+      resolveSave({ok:true,id:savedGame.id});
     }catch(e){
       if(insertedId){try{await db.from('jogos').delete().eq('id',insertedId)}catch{}}
       if(wasEdit&&prevGame){
@@ -5431,7 +5537,7 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
           :isMissingTableError(e)||e.code==='PGRST204'||/column .* does not exist|schema cache/i.test(e.message||'')
             ?'Execute os arquivos de migração SQL no SQL Editor do Supabase antes de salvar partidas.'
             :(e.message||'Não foi possível salvar a partida.');
-      bgSaveErrors=[...bgSaveErrors,{
+      const bgErr={
         id:`bgerr-${++optimisticSeq}`,
         type:'game',
         label,
@@ -5443,17 +5549,22 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
         goalRows:goalRows.map(r=>({...r})),
         assistRows:assistRows.map(r=>({...r})),
         goalEventRows:goalEventRows.map(r=>({...r}))
-      }];
+      };
+      bgSaveErrors=[...bgSaveErrors,bgErr];
+      failedGameSaveErrIds.set(tempId,bgErr.id);
       renderBgErrors();
       renderPositionConflicts();
       notify(`Erro ao salvar "${label}" em segundo plano: ${msg}`,true);
       if(page==='jogos'&&jogosView==='list')jogos();
+      resolveSave({ok:false,errId:bgErr.id,error:msg});
     }finally{
+      if(inFlightGameSaves.get(tempId)===savePromise)inFlightGameSaves.delete(tempId);
       pendingBgSaves=Math.max(0,pendingBgSaves-1);
       updateConnectionStatus();
     }
   });
   drainBgSaveQueue();
+  return {tempId,promise:savePromise};
 }
 function retryBgGameSave(errId){
   const err=bgSaveErrors.find(e=>e.id===errId);
@@ -5622,7 +5733,7 @@ function resolveBatchGamePrefill(item,queue){
     duplicateGame
   };
 }
-function renderGameBatchProgress(container,q,{onJump,onPrev,onSkip,onDiscard,onClear}){
+function renderGameBatchProgress(container,q,{onJump,onEditSaved,onEditLast,onPrev,onSkip,onDiscard,onClear}){
   if(!container)return;
   if(!q?.items?.length){container.hidden=true;container.innerHTML='';return}
   container.hidden=false;
@@ -5635,14 +5746,20 @@ function renderGameBatchProgress(container,q,{onJump,onPrev,onSkip,onDiscard,onC
   const currentItem=q.items[q.index];
   const currentLabel=`${currentItem?.data?date(currentItem.data)+' · ':''}${currentItem?.casaRaw||'Casa'} x ${currentItem?.foraRaw||'Fora'}`;
   const statusLabels={saved:'salvo',skipped:'pulado',pending:'pendente'};
+  const lastSavedTarget=getLastSavedBatchTarget(q);
+  const lastSavedTitle=lastSavedTarget
+    ? `Editar último jogo salvo (${lastSavedTarget.index+1} de ${total}): ${lastSavedTarget.item.savedLabel||`${lastSavedTarget.item.casaRaw||'Casa'} x ${lastSavedTarget.item.foraRaw||'Fora'}`}`
+    : '';
   let barHtml='';
   if(total<=60){
     barHtml=`<div class="batch-bar batch-bar-segmented" role="progressbar" aria-label="Progresso da sequência de jogos" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${current}" aria-valuetext="Jogo ${current} de ${total} — ${esc(currentLabel)}">${q.items.map((it,i)=>{
       const isCurrent=i===q.index;
       const cls=isCurrent?'is-current':it.status==='saved'?'is-saved':it.status==='skipped'?'is-skipped':'is-pending';
-      const label=`${it.data?date(it.data)+' · ':''}${it.casaRaw||'Casa'} x ${it.foraRaw||'Fora'}`;
-      const stateText=isCurrent?'atual':statusLabels[it.status];
-      return `<button type="button" class="batch-seg ${cls}" data-batch-jump="${i}" title="${i+1} de ${total} · ${esc(label)} (${stateText})" aria-label="Jogo ${i+1} de ${total}: ${esc(label)} (${stateText})" ${it.status==='saved'?'disabled':''}></button>`;
+      const canEditSaved=it.status==='saved'&&hasEditableTrackedGame(it.savedGameId);
+      const matchText=(it.status==='saved'&&it.savedLabel)?it.savedLabel:`${it.casaRaw||'Casa'} x ${it.foraRaw||'Fora'}`;
+      const label=`${it.data?date(it.data)+' · ':''}${matchText}`;
+      const stateText=isCurrent?'atual':canEditSaved?'salvo — clique para editar':statusLabels[it.status];
+      return `<button type="button" class="batch-seg ${cls}" data-batch-jump="${i}" title="${i+1} de ${total} · ${esc(label)} (${stateText})" aria-label="Jogo ${i+1} de ${total}: ${esc(label)} (${stateText})" ${it.status==='saved'&&!canEditSaved?'disabled':''}></button>`;
     }).join('')}</div>`;
   }else{
     const savedPct=(saved/total)*100;
@@ -5652,11 +5769,17 @@ function renderGameBatchProgress(container,q,{onJump,onPrev,onSkip,onDiscard,onC
   const summaryParts=[`${saved} ${saved===1?'salvo':'salvos'}`];
   if(skipped)summaryParts.push(`${skipped} ${skipped===1?'pulado':'pulados'}`);
   summaryParts.push(`${percent}%`);
-  container.innerHTML=`<div class="batch-head"><div class="batch-title"><span class="batch-counter">${current} de ${total}</span><span class="batch-player">${esc(currentLabel)}</span></div><div class="batch-summary">${summaryParts.join(' · ')}</div></div>${barHtml}<div class="batch-actions"><span class="batch-hint">${total<=60?'Verde: salvo · destaque: atual · ao salvar, avança automaticamente para o próximo jogo':'Ao salvar cada jogo, avança automaticamente para o próximo'}</span><div class="batch-btns">${unsaved>1?'<button type="button" class="secondary" data-batch-prev>Anterior</button><button type="button" class="secondary" data-batch-skip>Pular</button>':''}<button type="button" class="secondary" data-batch-discard>Descartar jogo</button><button type="button" class="secondary" data-batch-clear>Encerrar sequência</button></div></div>`;
+  container.innerHTML=`<div class="batch-head"><div class="batch-title"><span class="batch-counter">${current} de ${total}</span><span class="batch-player">${esc(currentLabel)}</span></div><div class="batch-summary">${summaryParts.join(' · ')}</div></div>${barHtml}<div class="batch-actions"><span class="batch-hint">${total<=60?'Verde: salvo (clique para editar) · destaque: atual · ao salvar, avança automaticamente':'Ao salvar cada jogo, avança automaticamente para o próximo'}</span><div class="batch-btns">${lastSavedTarget?`<button type="button" class="secondary batch-edit-last-btn" data-batch-edit-last title="${esc(lastSavedTitle)}">← Editar último jogo</button>`:''}${unsaved>1?'<button type="button" class="secondary" data-batch-prev>Anterior</button><button type="button" class="secondary" data-batch-skip>Pular</button>':''}<button type="button" class="secondary" data-batch-discard>Descartar jogo</button><button type="button" class="secondary" data-batch-clear>Encerrar sequência</button></div></div>`;
   container.querySelectorAll('[data-batch-jump]').forEach(b=>b.onclick=()=>{
     const idx=Number(b.dataset.batchJump);
-    if(Number.isInteger(idx)&&idx>=0&&idx<total&&q.items[idx].status!=='saved'&&idx!==q.index)onJump(idx);
+    if(!Number.isInteger(idx)||idx<0||idx>=total)return;
+    if(q.items[idx].status==='saved'){
+      if(onEditSaved&&hasEditableTrackedGame(q.items[idx].savedGameId))onEditSaved(idx,b);
+    }else if(idx!==q.index){
+      onJump(idx);
+    }
   });
+  container.querySelector('[data-batch-edit-last]')?.addEventListener('click',e=>onEditLast?.(e.currentTarget));
   container.querySelector('[data-batch-prev]')?.addEventListener('click',onPrev);
   container.querySelector('[data-batch-skip]')?.addEventListener('click',onSkip);
   container.querySelector('[data-batch-discard]')?.addEventListener('click',onDiscard);
@@ -5673,11 +5796,15 @@ function startLineupBatch(games,{defaultCampId='',defaultRodada='',returnToTab=n
       estadioRaw:g.estadioRaw||'',
       publico:g.publico??null,
       parsed:g.parsed,
-      status:'pending'
+      status:'pending',
+      savedGameId:null,
+      savedLabel:''
     })),
     index:0,
     lastCampId:defaultCampId||'',
     lastRodada:defaultRodada||'',
+    lastSavedItemId:null,
+    lastSavedGameId:null,
     clubAliases:{},
     stadiumAliases:readStadiumAliases(),
     returnToTab:returnToTab||'realizados'
@@ -5685,6 +5812,9 @@ function startLineupBatch(games,{defaultCampId='',defaultRodada='',returnToTab=n
   edit=null;
   image=null;
   pendingFuturePrefill=null;
+  lastInsertedGame=null;
+  returnToGameFormAfterEdit=false;
+  editingBatchItemIndex=null;
   jogosView='form';
   render();
   const total=lineupBatchQueue.items.length;
@@ -5695,12 +5825,25 @@ function startLineupBatch(games,{defaultCampId='',defaultRodada='',returnToTab=n
 function saveGameWithLineup(gamePayload,lineupRows,goalRows,{assistRows=[],goalEventRows=[],futureGameId=null,returnToTab=null,batchItemId=null,editIdOverride=null}={}){
   const editId=editIdOverride??(edit||null);
   const wasEdit=Boolean(editId);
-  enqueueBackgroundGameSave({editId,gamePayload,lineupRows,goalRows,assistRows,goalEventRows,futureGameId});
+  const saveHandle=enqueueBackgroundGameSave({editId,gamePayload,lineupRows,goalRows,assistRows,goalEventRows,futureGameId});
+  const savedRefId=saveHandle.tempId;
+  const savedSummary=`${gameClubName(gamePayload,'casa')} ${gamePayload.gols_casa} x ${gamePayload.gols_fora} ${gameClubName(gamePayload,'fora')}`;
+  const returningToBatch=Boolean(wasEdit&&!batchItemId&&lineupBatchQueue?.items?.length);
+  const returningToInsert=Boolean(wasEdit&&!batchItemId&&!returningToBatch&&returnToGameFormAfterEdit);
   edit=null;image=null;pendingFuturePrefill=null;
+  returnToGameFormAfterEdit=false;
+  editingBatchItemIndex=null;
 
   if(batchItemId&&lineupBatchQueue?.items?.length){
     const item=lineupBatchQueue.items.find(it=>it.id===batchItemId);
-    if(item)item.status='saved';
+    if(item){
+      item.status='saved';
+      item.savedGameId=savedRefId;
+      item.savedLabel=savedSummary;
+    }
+    lineupBatchQueue.lastSavedItemId=batchItemId;
+    lineupBatchQueue.lastSavedGameId=savedRefId;
+    lastInsertedGame={id:savedRefId,label:savedSummary,batchItemId};
     if(gamePayload.campeonato_id)lineupBatchQueue.lastCampId=gamePayload.campeonato_id;
     if(gamePayload.rodada)lineupBatchQueue.lastRodada=gamePayload.rodada;
     const nextIdx=findNextUnsavedGameIndex(lineupBatchQueue,lineupBatchQueue.index);
@@ -5717,6 +5860,7 @@ function saveGameWithLineup(gamePayload,lineupRows,goalRows,{assistRows=[],goalE
     const savedCount=lineupBatchQueue.items.filter(it=>it.status==='saved').length;
     const targetTab=lineupBatchQueue.returnToTab||returnToTab||'realizados';
     lineupBatchQueue=null;
+    lastInsertedGame=null;
     jogosView='list';
     jogosTab=targetTab;
     if(targetTab==='realizados')jogosAutoRound=true;
@@ -5726,12 +5870,35 @@ function saveGameWithLineup(gamePayload,lineupRows,goalRows,{assistRows=[],goalE
     return;
   }
 
-  if(wasEdit&&lineupBatchQueue?.items?.length){
+  if(returningToBatch){
+    const resolvedSavedId=resolveTrackedGameId(savedRefId);
+    const editedItem=lineupBatchQueue.items.find(it=>resolveTrackedGameId(it.savedGameId)===resolvedSavedId);
+    if(editedItem)editedItem.savedLabel=savedSummary;
+    if(lastInsertedGame&&resolveTrackedGameId(lastInsertedGame.id)===resolvedSavedId){
+      lastInsertedGame={...lastInsertedGame,id:resolvedSavedId,label:savedSummary};
+    }
     jogosView='form';
+    const curIdx=lineupBatchQueue.index;
+    const curItem=lineupBatchQueue.items[curIdx];
+    const total=lineupBatchQueue.items.length;
     render();
-    notify('Partida atualizada! Retornando para a sequência de escalações.');
+    notify(`Partida atualizada (${savedSummary})! Retornando para o jogo ${curIdx+1} de ${total}: ${curItem?.casaRaw||'Casa'} x ${curItem?.foraRaw||'Fora'}.`);
     window.scrollTo({top:0,behavior:'smooth'});
     return;
+  }
+
+  if(returningToInsert){
+    lastInsertedGame={id:resolveTrackedGameId(savedRefId),label:savedSummary,batchItemId:null};
+    jogosView='form';
+    render();
+    notify(`Partida atualizada (${savedSummary})! Você pode continuar inserindo jogos.`);
+    window.scrollTo({top:0,behavior:'smooth'});
+    content.querySelector('form [data-key="casa_id"] input[type="text"]')?.focus();
+    return;
+  }
+
+  if(!wasEdit&&!futureGameId){
+    lastInsertedGame={id:savedRefId,label:savedSummary,batchItemId:null};
   }
 
   if(wasEdit||futureGameId){
@@ -5748,6 +5915,9 @@ function openFutureGameForm(futureGame,fromTab='futuros'){
   edit=null;
   image=null;
   lineupBatchQueue=null;
+  lastInsertedGame=null;
+  returnToGameFormAfterEdit=false;
+  editingBatchItemIndex=null;
   initialLineupPasteMode='single';
   pendingFuturePrefill={
     futureGameId:futureGame.id,
@@ -5794,8 +5964,8 @@ function renderRealizedGamesTab(filled){
   const toolbar=document.createElement('div');
   toolbar.className='page-toolbar';
   toolbar.innerHTML='<h2>Partidas realizadas</h2><div class="toolbar-actions"><button type="button" class="secondary" id="batch-lineup-btn">Colar escalações (lote)</button><button type="button" id="new-game-btn">Inserir jogo</button></div>';
-  toolbar.querySelector('#batch-lineup-btn').onclick=()=>{edit=null;pendingFuturePrefill=null;lineupBatchQueue=null;initialLineupPasteMode='batch';jogosView='form';notify('');render();window.scrollTo({top:0,behavior:'smooth'})};
-  toolbar.querySelector('#new-game-btn').onclick=()=>{edit=null;pendingFuturePrefill=null;lineupBatchQueue=null;initialLineupPasteMode='single';jogosView='form';notify('');render();window.scrollTo({top:0,behavior:'smooth'})};
+  toolbar.querySelector('#batch-lineup-btn').onclick=()=>{edit=null;pendingFuturePrefill=null;lineupBatchQueue=null;lastInsertedGame=null;returnToGameFormAfterEdit=false;editingBatchItemIndex=null;initialLineupPasteMode='batch';jogosView='form';notify('');render();window.scrollTo({top:0,behavior:'smooth'})};
+  toolbar.querySelector('#new-game-btn').onclick=()=>{edit=null;pendingFuturePrefill=null;lineupBatchQueue=null;lastInsertedGame=null;returnToGameFormAfterEdit=false;editingBatchItemIndex=null;initialLineupPasteMode='single';jogosView='form';notify('');render();window.scrollTo({top:0,behavior:'smooth'})};
   content.append(toolbar);
   filters({club:true,round:true,lineup:true,attendance:true,roundNav:true});
   const js=filtered();
@@ -6302,7 +6472,7 @@ function renderPostponedGamesTab(filled){
       if(src==='jogos_futuros'){
         openFutureGameForm(get('jogos_futuros',id),'adiados');
       }else{
-        edit=id;jogosView='form';notify('');render();window.scrollTo({top:0,behavior:'smooth'});
+        edit=id;jogosView='form';returnToGameFormAfterEdit=false;editingBatchItemIndex=null;notify('');render();window.scrollTo({top:0,behavior:'smooth'});
       }
     };
   });
@@ -6338,15 +6508,18 @@ function renderGameForm(){
     || (futurePrefill?{campeonato_id:futurePrefill.campeonato_id,rodada:futurePrefill.rodada,casa_id:futurePrefill.casa_id,fora_id:futurePrefill.fora_id,data:defaultDate}:null)
     || {campeonato_id:pins.campeonato_id||(pasteModeInit==='batch'?filter.camp:''),rodada:pins.rodada,data:defaultDate};
   const lineup=buildInitialLineupState(activeEditId,x.casa_id,x.fora_id,x,restored);
+  const returningToBatchEdit=Boolean(edit&&lineupBatchQueue?.items?.length);
+  const returningToSingleInsert=Boolean(edit&&!returningToBatchEdit&&returnToGameFormAfterEdit);
   const exitToGames=()=>{
     if(isBatchMode){
       const remaining=activeBatch.items.filter(it=>it.status!=='saved').length;
       if(remaining>0&&!confirm(`Há ${remaining} ${remaining===1?'partida restante':'partidas restantes'} na sequência de escalações. Deseja encerrar a sequência e voltar para Jogos?`))return;
       lineupBatchQueue=null;
-    }else if(edit&&lineupBatchQueue?.items?.length){
-      edit=null;pendingFuturePrefill=null;jogosView='form';notify('');render();return;
+      lastInsertedGame=null;
+    }else if(returningToBatchEdit||returningToSingleInsert){
+      edit=null;pendingFuturePrefill=null;returnToGameFormAfterEdit=false;editingBatchItemIndex=null;jogosView='form';notify('');render();return;
     }
-    edit=null;pendingFuturePrefill=null;jogosView='list';if(returnToTab)jogosTab=returnToTab;notify('');render();
+    edit=null;pendingFuturePrefill=null;lastInsertedGame=null;returnToGameFormAfterEdit=false;editingBatchItemIndex=null;jogosView='list';if(returnToTab)jogosTab=returnToTab;notify('');render();
   };
   const toolbar=document.createElement('div');
   toolbar.className='page-toolbar';
@@ -6357,16 +6530,49 @@ function renderGameForm(){
       : activeFutureGameId
         ? 'Registrar jogo'
         : 'Inserir jogo';
-  const backLabel=(edit&&lineupBatchQueue?.items?.length)?'← Voltar para sequência':'← Voltar para jogos';
-  toolbar.innerHTML=`<h2>${esc(formHeading)}</h2><button type="button" class="secondary" id="back-to-games">${backLabel}</button>`;
+  const backLabel=returningToBatchEdit
+    ? '← Voltar para sequência'
+    : returningToSingleInsert
+      ? '← Voltar para inserção'
+      : '← Voltar para jogos';
+  const showSingleLastEditBtn=Boolean(!edit&&!isBatchMode&&!activeFutureGameId&&lastInsertedGame&&hasEditableTrackedGame(lastInsertedGame.id));
+  toolbar.innerHTML=`<h2>${esc(formHeading)}</h2><div class="toolbar-actions">${showSingleLastEditBtn?`<button type="button" class="secondary batch-edit-last-btn" id="edit-last-game" title="Editar último jogo inserido: ${esc(lastInsertedGame.label)}">← Editar último jogo</button>`:''}<button type="button" class="secondary" id="back-to-games">${backLabel}</button></div>`;
   toolbar.querySelector('#back-to-games').onclick=exitToGames;
+  toolbar.querySelector('#edit-last-game')?.addEventListener('click',e=>{
+    openRecentGameForEdit(lastInsertedGame.id,{triggerBtn:e.currentTarget});
+  });
   content.append(toolbar);
+  if(returningToBatchEdit||returningToSingleInsert){
+    const editCtx=document.createElement('div');
+    editCtx.className='context-bar';
+    const gameSummary=`${gameClubName(x,'casa')} ${x.gols_casa??''} x ${x.gols_fora??''} ${gameClubName(x,'fora')}${x.data?` · ${date(x.data)}`:''}${x.rodada?` · Rodada ${x.rodada}`:''}`;
+    if(returningToBatchEdit){
+      const matchedIdx=Number.isInteger(editingBatchItemIndex)
+        ? editingBatchItemIndex
+        : lineupBatchQueue.items.findIndex(it=>resolveTrackedGameId(it.savedGameId)===edit);
+      const badgeText=matchedIdx>=0?`Editando jogo ${matchedIdx+1} de ${lineupBatchQueue.items.length}`:'Editando jogo salvo';
+      const curItem=lineupBatchQueue.items[lineupBatchQueue.index];
+      const curLabel=`${curItem?.casaRaw||'Casa'} x ${curItem?.foraRaw||'Fora'}`;
+      editCtx.innerHTML=`<span class="context-badge">${esc(badgeText)}</span><span>${esc(gameSummary)} — salve as alterações ou volte para retomar o jogo <strong>${lineupBatchQueue.index+1} de ${lineupBatchQueue.items.length}</strong> (${esc(curLabel)}).</span>`;
+    }else{
+      editCtx.innerHTML=`<span class="context-badge">Editando último jogo inserido</span><span>${esc(gameSummary)} — salve as alterações ou volte para continuar inserindo jogos.</span>`;
+    }
+    content.append(editCtx);
+  }
   if(isBatchMode){
     const batchBar=document.createElement('div');
     batchBar.className='batch-progress game-batch-progress';
     batchBar.id='game-batch-progress';
     renderGameBatchProgress(batchBar,activeBatch,{
       onJump:idx=>{activeBatch.index=idx;notify('');render();window.scrollTo({top:0,behavior:'smooth'})},
+      onEditSaved:(idx,btn)=>{
+        const targetItem=activeBatch.items[idx];
+        if(targetItem?.savedGameId)openRecentGameForEdit(targetItem.savedGameId,{triggerBtn:btn,batchItemIndex:idx});
+      },
+      onEditLast:btn=>{
+        const target=getLastSavedBatchTarget(activeBatch);
+        if(target?.item?.savedGameId)openRecentGameForEdit(target.item.savedGameId,{triggerBtn:btn,batchItemIndex:target.index});
+      },
       onPrev:()=>{
         const prevIdx=findPrevUnsavedGameIndex(activeBatch,activeBatch.index);
         if(prevIdx>=0){activeBatch.index=prevIdx;notify('');render();window.scrollTo({top:0,behavior:'smooth'})}
@@ -6436,7 +6642,16 @@ function renderGameForm(){
   form.noValidate=true;
   const usePins=!activeEditId&&!activeFutureGameId&&!isBatchMode;
   const othersLeftInBatch=isBatchMode?activeBatch.items.filter((it,idx)=>idx!==activeBatch.index&&it.status!=='saved').length:0;
-  const submitLabel=isBatchMode?(othersLeftInBatch>0?'Salvar e próximo jogo':'Salvar e concluir'):'Salvar jogo';
+  const submitLabel=isBatchMode
+    ?(othersLeftInBatch>0?'Salvar e próximo jogo':'Salvar e concluir')
+    :(returningToBatchEdit||returningToSingleInsert?'Salvar alterações':'Salvar jogo');
+  const cancelLabel=isBatchMode
+    ?'Encerrar sequência'
+    :returningToBatchEdit
+      ?'Voltar para sequência'
+      :returningToSingleInsert
+        ?'Voltar para inserção'
+        :'Cancelar';
   const showModeToggle=!edit&&!isBatchMode;
   const initialMode=showModeToggle?pasteModeInit:'single';
   const pasteBoxMarkup=`
@@ -6495,7 +6710,7 @@ function renderGameForm(){
       <section class="team-panel" data-side="casa"></section>
       <section class="team-panel" data-side="fora"></section>
     </div>
-    <div class="actions"><button type="submit" title="${esc(submitLabel)} (Ctrl+Enter)">${esc(submitLabel)} <kbd class="kbd-hint">Ctrl+Enter</kbd></button><button type="button" class="secondary" data-cancel>${isBatchMode?'Encerrar sequência':'Cancelar'}</button><span class="save-block-hint" data-missing-save-hint hidden></span></div>
+    <div class="actions"><button type="submit" title="${esc(submitLabel)} (Ctrl+Enter)">${esc(submitLabel)} <kbd class="kbd-hint">Ctrl+Enter</kbd></button><button type="button" class="secondary" data-cancel>${esc(cancelLabel)}</button><span class="save-block-hint" data-missing-save-hint hidden></span></div>
   `;
   content.append(form);
 
