@@ -6878,7 +6878,7 @@ function renderGameForm(){
         ${combo('Fora','fora_id',gameClubOptions(x.campeonato_id,x.casa_id,x.rodada,x.data,activeEditId),x.fora_id)}
         <div class="stadium-field"><button type="button" class="stadium-add" data-new-stadium>+ Cadastrar</button>${combo('Estádio','estadio_id',options('estadios'),x.estadio_id)}<small class="pasted-stadium-hint" data-pasted-stadium-hint hidden></small></div>
         ${field('Público','publico',x.portoes_fechados?'0':(x.publico==null?'':fmt(x.publico)),'text','inputmode="numeric" autocomplete="off" placeholder="0" pattern="[0-9.]+"')}
-        <label class="closed-gates-check" title="Partida sem entrada de torcedores (não entra na taxa de ocupação média)"><input type="checkbox" name="portoes_fechados" ${x.portoes_fechados?'checked':''}><span>Portões fechados</span></label>
+        <label class="closed-gates-check" style="display:inline-flex;align-items:center;gap:8px;min-height:42px;white-space:nowrap;cursor:pointer" title="Partida sem entrada de torcedores (não entra na taxa de ocupação média)"><input type="checkbox" name="portoes_fechados" style="width:16px;height:16px;min-height:0;padding:0;margin:0;flex-shrink:0" ${x.portoes_fechados?'checked':''}><span>Portões fechados</span></label>
       </div>
       <div class="positions-row" id="positions-row">
         <label>Posição do mandante<input name="posicao_casa" type="number" min="1" step="1" value="${esc(x.posicao_casa??'')}" placeholder="Ex.: 4"></label>
