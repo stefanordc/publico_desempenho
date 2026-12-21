@@ -527,4 +527,12 @@ input[type=checkbox]{width:16px;height:16px;min-height:0;padding:0;margin:0;acce
 .closed-gates-check input[type=checkbox]{width:16px;height:16px;min-height:0;padding:0;margin:0;accent-color:var(--accent);cursor:pointer;flex-shrink:0}
 .closed-gates-check:has(input:checked){color:var(--accent)}
 .closed-gates-tag{display:inline-flex;align-items:center;margin-left:5px;padding:1px 6px;border-radius:999px;border:1px solid var(--line);background:var(--surface2);color:var(--muted);font-size:11px;font-weight:600;vertical-align:middle}
+.lineup-shirt-btn{cursor:pointer;transition:border-color .15s,background-color .15s}
+.lineup-shirt-btn:hover{border-color:var(--accent);filter:brightness(1.08)}
+.lineup-shirt-changes-panel{margin-top:12px;padding:12px 14px;border:1px solid var(--danger);border-radius:10px;background:rgba(243,175,117,.1);display:grid;gap:10px}
+:root[data-theme=light] .lineup-shirt-changes-panel{background:rgba(156,77,0,.07)}
+.lineup-shirt-changes-head{display:grid;gap:3px}
+.lineup-shirt-changes-head strong{font-size:13.5px;color:var(--danger)}
+.lineup-shirt-changes-head span{font-size:12.5px;color:var(--muted)}
+.lineup-link-shirt-confirm{margin-top:10px;padding:10px 12px;border:1px solid var(--accent);border-radius:8px;background:var(--bg);display:grid;gap:9px;font-size:12.5px;color:var(--text);line-height:1.45}
 @media(max-width:600px){.overdue-item{flex-direction:column;align-items:stretch}.overdue-item-actions{justify-content:flex-end}}
