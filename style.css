@@ -455,6 +455,7 @@ dialog:not([open]){display:none!important}
 .camp-player-dialog-photo .lineup-avatar{width:48px;height:48px;font-size:15px}
 .camp-player-dialog-table{max-height:52vh;overflow:auto}
 .camp-leader-filters input[type=text]{min-width:170px}
+.camp-cards-filters label{max-width:320px}
 .jg-period-slicer{display:grid;gap:7px;flex:none}
 .jg-slicer-label{color:var(--muted);font-size:13px;font-weight:550}
 .jg-period-slicer .lineup-mode-switch{min-height:42px;align-items:center}
@@ -473,6 +474,7 @@ dialog:not([open]){display:none!important}
 .duo-avatars .leader-photo-blank{border:2px solid var(--surface)}
 :root{--sticker-filter:drop-shadow(1px 0 0 rgba(235,240,245,.86)) drop-shadow(-1px 0 0 rgba(235,240,245,.86)) drop-shadow(0 1px 0 rgba(235,240,245,.86)) drop-shadow(0 -1px 0 rgba(235,240,245,.86)) drop-shadow(0 2px 3px rgba(0,0,0,.55))}
 :root[data-theme=light]{--sticker-filter:drop-shadow(1px 0 0 rgba(255,255,255,.96)) drop-shadow(-1px 0 0 rgba(255,255,255,.96)) drop-shadow(0 1px 0 rgba(255,255,255,.96)) drop-shadow(0 -1px 0 rgba(255,255,255,.96)) drop-shadow(0 0 1.4px rgba(32,38,44,.65)) drop-shadow(0 2px 3px rgba(0,0,0,.28))}
+img.logo-sticker{filter:var(--sticker-filter)}
 td img.player-sticker{width:34px;height:34px;object-fit:contain;border-radius:0;filter:var(--sticker-filter)}
 .paste img.player-sticker{width:64px;height:64px;object-fit:contain;filter:var(--sticker-filter)}
 .leader-photo img.player-sticker{width:40px;height:40px;margin:0}
