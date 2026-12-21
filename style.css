@@ -519,6 +519,19 @@ td img.player-sticker{width:34px;height:34px;object-fit:contain;border-radius:0;
 .overdue-tag.is-week{background:rgba(239,68,68,.15);color:#f87171;border-color:rgba(239,68,68,.42)}
 :root[data-theme=light] .overdue-tag.is-week{background:rgba(220,38,38,.12);color:#b91c1c;border-color:rgba(220,38,38,.32)}
 .overdue-tag.is-new{background:rgba(119,215,176,.16);color:var(--accent);border-color:rgba(119,215,176,.4)}
+.overdue-tag.is-postponed{background:rgba(239,68,68,.14);color:#f87171;border-color:rgba(239,68,68,.4)}
+:root[data-theme=light] .overdue-tag.is-postponed{background:rgba(220,38,38,.1);color:#b91c1c;border-color:rgba(220,38,38,.32)}
+.postponed-date-cell{display:grid;gap:4px;min-width:154px}
+.postponed-date-row{display:flex;align-items:center;gap:6px}
+.postponed-date-input{width:142px;min-height:32px;padding:4px 8px;font-size:12.5px}
+.postponed-date-input.is-overdue{border-color:rgba(239,68,68,.65);background:rgba(239,68,68,.08)}
+:root[data-theme=light] .postponed-date-input.is-overdue{border-color:rgba(220,38,38,.5);background:rgba(220,38,38,.06)}
+.postponed-date-clear{min-height:30px;padding:2px 8px;font-size:13px;line-height:1}
+.postponed-overdue-pill{display:inline-flex;align-items:center;width:max-content;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:650;background:rgba(239,68,68,.14);color:#f87171;border:1px solid rgba(239,68,68,.38)}
+:root[data-theme=light] .postponed-overdue-pill{background:rgba(220,38,38,.1);color:#b91c1c;border-color:rgba(220,38,38,.3)}
+.postponed-orig-date{font-size:11px;color:var(--muted)}
+.postponed-overdue-summary{color:#f87171}
+:root[data-theme=light] .postponed-overdue-summary{color:#b91c1c}
 .overdue-item-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
 .overdue-item-actions button{padding:7px 12px;font-size:12px;white-space:nowrap}
 .overdue-dialog-footer{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}

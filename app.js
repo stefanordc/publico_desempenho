@@ -1737,14 +1737,44 @@ function getOverdueGames(today=todayIso()){
     if(missingLineup)reasons.push('Sem escalação');
     if(missingAttendance)reasons.push('Sem público (0)');
     out.push({
+      kind:'realized',
+      key:j.id,
       game:j,
+      sortDate:j.data,
       missingLineup,
       missingAttendance,
+      isPostponedOverdue:false,
       reasons,
       daysLate:Math.max(1,isoDaysBetween(j.data,today))
     });
   }
-  return out.sort((a,b)=>a.game.data.localeCompare(b.game.data)||a.game.id.localeCompare(b.game.id));
+  for(const it of postponedItems(filled)){
+    const est=String(it.data_estimada||'').slice(0,10);
+    if(!est||est>=today)continue;
+    if(it.record?._pending)continue;
+    out.push({
+      kind:'postponed',
+      key:`postponed:${it.source}:${it.id}`,
+      postponed:it,
+      game:{
+        id:it.id,
+        data:est,
+        campeonato_id:it.campeonato_id,
+        rodada:it.rodada,
+        casa_id:it.casa_id,
+        fora_id:it.fora_id,
+        casa_nome:it.casa_nome||'',
+        fora_nome:it.fora_nome||''
+      },
+      sortDate:est,
+      missingLineup:false,
+      missingAttendance:false,
+      isPostponedOverdue:true,
+      reasons:['Jogo adiado já ocorreu · ainda não preenchido'],
+      daysLate:Math.max(1,isoDaysBetween(est,today))
+    });
+  }
+  return out.sort((a,b)=>a.sortDate.localeCompare(b.sortDate)||a.key.localeCompare(b.key));
 }
 const OVERDUE_POPUP_STORAGE_KEY='pd-overdue-popup-v1';
 let overduePopupCheckedOnAccess=false;
@@ -1762,7 +1792,7 @@ function evaluateOverduePopup(overdue,prevState,today=todayIso()){
   const triggeredFirst=[];
   const triggeredWeek=[];
   for(const item of overdue){
-    const id=item.game.id;
+    const id=item.key||item.game.id;
     const prev=prevState&&prevState[id]&&typeof prevState[id]==='object'?prevState[id]:null;
     if(!prev||!prev.firstShownAt){
       triggeredFirst.push(item);
@@ -1787,12 +1817,20 @@ function updateOverdueNotificationUI(){
   if(!btn||!badge)return;
   const overdue=getOverdueGames();
   const count=overdue.length;
+  const postponedCount=overdue.filter(it=>it.isPostponedOverdue).length;
   btn.classList.toggle('has-alerts',count>0);
   badge.hidden=count===0;
   badge.textContent=count>99?'99+':String(count);
-  const label=count
-    ? `${count} ${count===1?'jogo atrasado':'jogos atrasados'} (sem escalação ou sem público) — clique para ver`
-    : 'Notificações · nenhum jogo atrasado';
+  let label='Notificações · nenhum jogo atrasado';
+  if(count){
+    if(postponedCount===count){
+      label=`${count} ${count===1?'jogo adiado já ocorreu e ainda não foi preenchido':'jogos adiados já ocorreram e ainda não foram preenchidos'} — clique para ver`;
+    }else if(postponedCount>0){
+      label=`${count} jogos pendentes (incluindo ${postponedCount} ${postponedCount===1?'jogo adiado que já ocorreu':'jogos adiados que já ocorreram'}) — clique para ver`;
+    }else{
+      label=`${count} ${count===1?'jogo atrasado':'jogos atrasados'} (sem escalação ou sem público) — clique para ver`;
+    }
+  }
   btn.title=label;
   btn.setAttribute('aria-label',label);
 }
@@ -1804,41 +1842,61 @@ function openOverdueGamesDialog({autoTriggered=false,triggeredMap=null}={}){
   dialog.className='overdue-dialog';
   const trigMap=triggeredMap||new Map();
   const ordered=overdue.slice().sort((a,b)=>{
-    const ta=trigMap.has(a.game.id)?0:1;
-    const tb=trigMap.has(b.game.id)?0:1;
-    return ta-tb||a.game.data.localeCompare(b.game.data)||a.game.id.localeCompare(b.game.id);
+    const ta=trigMap.has(a.key)?0:1;
+    const tb=trigMap.has(b.key)?0:1;
+    return ta-tb||a.sortDate.localeCompare(b.sortDate)||a.key.localeCompare(b.key);
   });
   const hasMissingAttendance=ordered.some(it=>it.missingAttendance);
   const hasMissingLineup=ordered.some(it=>it.missingLineup);
-  const countText=`${fmt(ordered.length)} ${ordered.length===1?'jogo atrasado':'jogos atrasados'}`;
-  const subtitle=autoTriggered
-    ? 'Jogos realizados em data anterior a hoje que ainda estão sem escalação ou com público igual a 0.'
-    : ordered.length
-      ? `${countText} com data anterior a hoje aguardando preenchimento de escalação ou público.`
-      : 'Todos os jogos realizados antes de hoje já estão com escalação e público preenchidos.';
+  const hasPostponedOverdue=ordered.some(it=>it.isPostponedOverdue);
+  const hasRealizedOverdue=hasMissingAttendance||hasMissingLineup;
+  const countText=`${fmt(ordered.length)} ${ordered.length===1?'jogo pendente':'jogos pendentes'}`;
+  let subtitle='';
+  if(!ordered.length){
+    subtitle='Todos os jogos realizados e adiados com data estimada anterior a hoje já estão preenchidos.';
+  }else if(hasPostponedOverdue&&!hasRealizedOverdue){
+    subtitle=autoTriggered
+      ? 'Jogos adiados cuja data estimada já passou e ainda não foram preenchidos.'
+      : `${countText} de Jogos Adiados cuja data estimada já passou e aguardam preenchimento.`;
+  }else if(hasPostponedOverdue&&hasRealizedOverdue){
+    subtitle=autoTriggered
+      ? 'Há jogos realizados pendentes (sem escalação/público) e jogos adiados cuja data estimada já passou sem preenchimento.'
+      : `${countText} aguardando preenchimento (jogos realizados incompletos e jogos adiados que já ocorreram).`;
+  }else{
+    subtitle=autoTriggered
+      ? 'Jogos realizados em data anterior a hoje que ainda estão sem escalação ou com público igual a 0.'
+      : `${countText} com data anterior a hoje aguardando preenchimento de escalação ou público.`;
+  }
 
   const listHtml=ordered.length
     ? `<div class="overdue-list">${ordered.map(it=>{
         const g=it.game;
-        const trig=trigMap.get(g.id)||'';
-        const matchLabel=`${gameClubName(g,'casa')} ${fmt(g.gols_casa)} × ${fmt(g.gols_fora)} ${gameClubName(g,'fora')}`;
+        const trig=trigMap.get(it.key)||'';
+        const isPost=it.kind==='postponed';
+        const matchLabel=isPost
+          ? `${gameClubName(g,'casa')} × ${gameClubName(g,'fora')}`
+          : `${gameClubName(g,'casa')} ${fmt(g.gols_casa)} × ${fmt(g.gols_fora)} ${gameClubName(g,'fora')}`;
         const campLabel=g.campeonato_id?name('campeonatos',g.campeonato_id):'Campeonato';
         const daysLabel=it.daysLate===1?'há 1 dia':`há ${fmt(it.daysLate)} dias`;
+        const dateMeta=isPost?`Data estimada: ${date(g.data)} (${daysLabel})`:`${date(g.data)} (${daysLabel})`;
         const focusField=!it.missingLineup&&it.missingAttendance?'publico':'';
         const trigTag=trig==='week'
           ? '<span class="overdue-tag is-week">Lembrete (+7 dias)</span>'
           : trig==='first'
             ? '<span class="overdue-tag is-new">Novo aviso</span>'
             : '';
-        const reasonTags=it.reasons.map(r=>`<span class="overdue-tag">${esc(r)}</span>`).join('');
+        const reasonTags=it.reasons.map(r=>`<span class="overdue-tag${isPost?' is-postponed':''}">${esc(r)}</span>`).join('');
+        const actionBtn=isPost
+          ? `<button type="button" data-overdue-postponed-source="${esc(it.postponed.source)}" data-overdue-postponed-id="${esc(it.postponed.id)}">Informar jogo</button>`
+          : `<button type="button" data-overdue-edit="${esc(g.id)}" data-overdue-focus="${esc(focusField)}">Editar jogo</button>`;
         return `<div class="overdue-item${trig?' is-triggered':''}">
           <div class="overdue-item-main">
             <div class="overdue-item-title">${esc(matchLabel)}</div>
-            <div class="overdue-item-meta"><span>${esc(campLabel)}</span><span>·</span><span>Rodada ${esc(g.rodada||'—')}</span><span>·</span><span>${date(g.data)} (${esc(daysLabel)})</span></div>
+            <div class="overdue-item-meta"><span>${esc(campLabel)}</span><span>·</span><span>Rodada ${esc(g.rodada||'—')}</span><span>·</span><span>${esc(dateMeta)}</span></div>
             <div class="overdue-badges">${trigTag}${reasonTags}</div>
           </div>
           <div class="overdue-item-actions">
-            <button type="button" data-overdue-edit="${esc(g.id)}" data-overdue-focus="${esc(focusField)}">Editar jogo</button>
+            ${actionBtn}
           </div>
         </div>`;
       }).join('')}</div>`
@@ -1847,7 +1905,7 @@ function openOverdueGamesDialog({autoTriggered=false,triggeredMap=null}={}){
   dialog.innerHTML=`
     <div class="dialog-header">
       <div>
-        <h2>${autoTriggered?`Jogos atrasados (${fmt(ordered.length)})`:'Notificações · Jogos atrasados'}</h2>
+        <h2>${autoTriggered?`Jogos pendentes (${fmt(ordered.length)})`:'Notificações · Jogos pendentes'}</h2>
         <p>${esc(subtitle)}</p>
       </div>
       <button type="button" class="secondary dialog-close" aria-label="Fechar">×</button>
@@ -1855,6 +1913,7 @@ function openOverdueGamesDialog({autoTriggered=false,triggeredMap=null}={}){
     ${listHtml}
     <div class="overdue-dialog-footer">
       <div class="actions" style="margin:0">
+        ${hasPostponedOverdue?'<button type="button" class="secondary" data-go-postponed>Ver em Jogos Adiados</button>':''}
         ${hasMissingAttendance?'<button type="button" class="secondary" data-go-zero-attendance>Ver sem público em Jogos</button>':''}
         ${hasMissingLineup?'<button type="button" class="secondary" data-go-no-lineup>Ver sem escalação em Jogos</button>':''}
       </div>
@@ -1873,6 +1932,28 @@ function openOverdueGamesDialog({autoTriggered=false,triggeredMap=null}={}){
       dialog.close();
       openGameEdit(gid,focusField);
     };
+  });
+  dialog.querySelectorAll('[data-overdue-postponed-id]').forEach(btn=>{
+    btn.onclick=()=>{
+      const src=btn.dataset.overduePostponedSource;
+      const pid=btn.dataset.overduePostponedId;
+      dialog.close();
+      if(src==='jogos_futuros'){
+        const jf=get('jogos_futuros',pid);
+        if(jf){
+          page='jogos';
+          openFutureGameForm(jf,'adiados');
+        }
+      }else{
+        openGameEdit(pid);
+      }
+    };
+  });
+  dialog.querySelector('[data-go-postponed]')?.addEventListener('click',()=>{
+    dialog.close();
+    page='jogos';jogosView='list';jogosTab='adiados';edit=null;image=null;
+    postponedPage=1;
+    render();
   });
   dialog.querySelector('[data-go-zero-attendance]')?.addEventListener('click',()=>{
     dialog.close();
@@ -1903,8 +1984,8 @@ function maybeShowOverduePopupOnAccess(){
   if(!evalRes.shouldPopup)return;
   if(document.querySelector('dialog[open]'))return;
   const triggeredMap=new Map();
-  for(const it of evalRes.triggeredFirst)triggeredMap.set(it.game.id,'first');
-  for(const it of evalRes.triggeredWeek)triggeredMap.set(it.game.id,'week');
+  for(const it of evalRes.triggeredFirst)triggeredMap.set(it.key||it.game.id,'first');
+  for(const it of evalRes.triggeredWeek)triggeredMap.set(it.key||it.game.id,'week');
   openOverdueGamesDialog({autoTriggered:true,triggeredMap});
 }
 $('#notif-btn')?.addEventListener('click',()=>openOverdueGamesDialog({autoTriggered:false}));
@@ -2237,7 +2318,7 @@ function dataFingerprint(){
   return tables.map(t=>{
     const arr=data[t]||[];
     const last=arr.length?arr[arr.length-1]:null;
-    return `${t}:${arr.length}:${last?.id||''}:${last?.adiado??''}:${last?.portoes_fechados??''}:${last?.formato??''}`;
+    return `${t}:${arr.length}:${last?.id||''}:${last?.adiado??''}:${last?.data_estimada??''}:${last?.portoes_fechados??''}:${last?.formato??''}`;
   }).join('|');
 }
 function isUserEditingForm(){
@@ -5359,6 +5440,7 @@ function postponedItems(filledSet=null){
       casa_id:j.casa_id,
       fora_id:j.fora_id,
       data:'',
+      data_estimada:j.data_estimada?String(j.data_estimada).slice(0,10):'',
       record:j
     }));
   const fromGames=(data.jogos||[])
@@ -5374,6 +5456,7 @@ function postponedItems(filledSet=null){
       casa_nome:j.casa_nome||'',
       fora_nome:j.fora_nome||'',
       data:j.data||'',
+      data_estimada:j.data_estimada?String(j.data_estimada).slice(0,10):'',
       record:j
     }));
   return [...fromFutures,...fromGames];
@@ -5508,6 +5591,43 @@ async function toggleGamePostponed(source,id,nextAdiado){
     const msg=(isMissingTableError(e)||isMissingColumnError(e))
       ?'Execute o arquivo migration_jogos_futuros_fases.sql no SQL Editor do Supabase para marcar jogos como adiados.'
       :(e.message||'Não foi possível atualizar o status do jogo.');
+    notify(msg,true);
+    render();
+  }finally{busy=false}
+}
+async function updatePostponedEstimatedDate(source,id,nextDateRaw){
+  if(busy)return;
+  const tableName=source==='jogos_futuros'?'jogos_futuros':'jogos';
+  const item=get(tableName,id);
+  if(!item||item._pending)return;
+  const cleaned=String(nextDateRaw||'').trim();
+  if(cleaned){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(cleaned))return;
+    const yr=Number(cleaned.slice(0,4));
+    if(yr<1900||yr>2100)return;
+  }
+  const nextVal=cleaned||null;
+  const currentVal=item.data_estimada?String(item.data_estimada).slice(0,10):null;
+  if(nextVal===currentVal)return;
+  busy=true;
+  try{
+    const {data:row,error}=await db.from(tableName).update({data_estimada:nextVal}).eq('id',id).select('*').single();
+    if(error)throw error;
+    data[tableName]=data[tableName].map(r=>r.id===id?(row||{...r,data_estimada:nextVal}):r);
+    scheduleCachePersist([tableName]);
+    render();
+    if(nextVal){
+      const passed=nextVal<todayIso();
+      notify(passed
+        ? `Data estimada salva (${date(nextVal)}). Como o dia já passou, o jogo apareceu nas notificações como pendente.`
+        : `Data estimada salva (${date(nextVal)}). Se não for preenchido após essa data, o site exibirá uma notificação.`);
+    }else{
+      notify('Data estimada removida.');
+    }
+  }catch(e){
+    const msg=(isMissingColumnError(e)||isMissingTableError(e))
+      ?'Coluna data_estimada indisponível no banco de dados.'
+      :(e.message||'Não foi possível salvar a data estimada.');
     notify(msg,true);
     render();
   }finally{busy=false}
@@ -6294,6 +6414,7 @@ function openFutureGameForm(futureGame,fromTab='futuros'){
     casa_id:futureGame.casa_id,
     fora_id:futureGame.fora_id,
     temporada:futureGame.temporada,
+    data:futureGame.data_estimada?String(futureGame.data_estimada).slice(0,10):'',
     fromTab
   };
   jogosView='form';
@@ -6783,9 +6904,11 @@ function renderFutureGamesTab(){
 }
 function renderPostponedGamesTab(filled){
   const allPostponed=postponedItems(filled);
+  const today=todayIso();
+  const overdueCount=allPostponed.filter(it=>it.data_estimada&&it.data_estimada<today).length;
   const toolbar=document.createElement('div');
   toolbar.className='page-toolbar';
-  toolbar.innerHTML=`<div><h2>Jogos adiados (${fmt(allPostponed.length)})</h2><p style="margin:4px 0 0">Desmarque "Adiado" para devolver o jogo à sua rodada. Ao informar a escalação da partida, ela deixa de ser adiada e passa automaticamente para Jogos Realizados.</p></div>`;
+  toolbar.innerHTML=`<div><h2>Jogos adiados (${fmt(allPostponed.length)})</h2><p style="margin:4px 0 0">Informe a <strong>data estimada</strong> para cada jogo adiado. Quando o dia passar sem o jogo ser preenchido, o site gerará uma notificação automática.${overdueCount?` <strong class="postponed-overdue-summary">${fmt(overdueCount)} ${overdueCount===1?'jogo já passou da data estimada':'jogos já passaram da data estimada'}.</strong>`:''}</p></div>`;
   content.append(toolbar);
 
   const campItems=options('campeonatos');
@@ -6819,18 +6942,36 @@ function renderPostponedGamesTab(filled){
     );
 
   const {pages,current,start,end}=gamePageWindow(list.length,postponedPage);postponedPage=current;
-  const rows=list.slice(start,end).map(it=>[
-    esc(name('campeonatos',it.campeonato_id)),
-    esc(it.temporada||'—'),
-    esc(it.rodada),
-    esc(gameClubName(it,'casa')),
-    esc(gameClubName(it,'fora')),
-    it.data?date(it.data):'—',
-    `<label class="table-check" title="Desmarcar para retornar o jogo à rodada"><input type="checkbox" checked data-unpostpone-source="${esc(it.source)}" data-unpostpone-id="${esc(it.id)}"></label>`,
-    `<button type="button" data-realize-postponed-source="${esc(it.source)}" data-realize-postponed-id="${esc(it.id)}">Informar escalação</button> <button type="button" class="secondary" data-delete-postponed-source="${esc(it.source)}" data-delete-postponed-id="${esc(it.id)}">Excluir</button>`
-  ]);
-  const listPanel=table(['Campeonato','Temporada','Rodada','Casa','Fora','Data','Adiado','Ações'],rows);
+  const rows=list.slice(start,end).map(it=>{
+    const est=it.data_estimada||'';
+    const isOverdue=Boolean(est&&est<today);
+    const matchTitle=`${gameClubName(it,'casa')} x ${gameClubName(it,'fora')}`;
+    const origDateNote=it.data&&it.data!==est?`<small class="postponed-orig-date">Original: ${date(it.data)}</small>`:'';
+    const overduePill=isOverdue?`<span class="postponed-overdue-pill" title="Data estimada (${date(est)}) já passou e o jogo ainda não foi preenchido">Ocorreu · pendente</span>`:'';
+    const dateCell=`<div class="postponed-date-cell"><div class="postponed-date-row"><input type="date" class="postponed-date-input${isOverdue?' is-overdue':''}" value="${esc(est)}" data-postponed-date-source="${esc(it.source)}" data-postponed-date-id="${esc(it.id)}" aria-label="Data estimada para ${esc(matchTitle)}">${est?`<button type="button" class="secondary postponed-date-clear" data-clear-postponed-date-source="${esc(it.source)}" data-clear-postponed-date-id="${esc(it.id)}" title="Remover data estimada" aria-label="Remover data estimada">×</button>`:''}</div>${overduePill}${origDateNote}</div>`;
+    return [
+      esc(name('campeonatos',it.campeonato_id)),
+      esc(it.temporada||'—'),
+      esc(it.rodada),
+      esc(gameClubName(it,'casa')),
+      esc(gameClubName(it,'fora')),
+      dateCell,
+      `<label class="table-check" title="Desmarcar para retornar o jogo à rodada"><input type="checkbox" checked data-unpostpone-source="${esc(it.source)}" data-unpostpone-id="${esc(it.id)}"></label>`,
+      `<button type="button" data-realize-postponed-source="${esc(it.source)}" data-realize-postponed-id="${esc(it.id)}">Informar escalação</button> <button type="button" class="secondary" data-delete-postponed-source="${esc(it.source)}" data-delete-postponed-id="${esc(it.id)}">Excluir</button>`
+    ];
+  });
+  const listPanel=table(['Campeonato','Temporada','Rodada','Casa','Fora','Data estimada','Adiado','Ações'],rows);
   listPanel.id='postponed-game-list';
+  listPanel.querySelectorAll('[data-postponed-date-id]').forEach(inp=>{
+    inp.onchange=()=>{
+      updatePostponedEstimatedDate(inp.dataset.postponedDateSource,inp.dataset.postponedDateId,inp.value);
+    };
+  });
+  listPanel.querySelectorAll('[data-clear-postponed-date-id]').forEach(btn=>{
+    btn.onclick=()=>{
+      updatePostponedEstimatedDate(btn.dataset.clearPostponedDateSource,btn.dataset.clearPostponedDateId,'');
+    };
+  });
   listPanel.querySelectorAll('[data-unpostpone-id]').forEach(cb=>{
     cb.onchange=()=>toggleGamePostponed(cb.dataset.unpostponeSource,cb.dataset.unpostponeId,cb.checked);
   });
@@ -6869,11 +7010,12 @@ function renderGameForm(){
   const activeFutureGameId=futurePrefill?.futureGameId||batchPrefill?.futureGameId||null;
   const activeTemporada=futurePrefill?.temporada||batchPrefill?.temporada||'';
   const returnToTab=futurePrefill?.fromTab||(isBatchMode?activeBatch.returnToTab:null)||null;
+  const editedGameObj=get('jogos',edit);
   const x=restored?.gamePayload
-    || get('jogos',edit)
+    || (editedGameObj?(editedGameObj.adiado&&editedGameObj.data_estimada?{...editedGameObj,data:String(editedGameObj.data_estimada).slice(0,10)}:editedGameObj):null)
     || (batchPrefill?.existingGame?{...batchPrefill.existingGame,data:batchPrefill.data||batchPrefill.existingGame.data,estadio_id:batchPrefill.estadio_id||batchPrefill.existingGame.estadio_id,publico:batchPrefill.publico!=null?batchPrefill.publico:batchPrefill.existingGame.publico,gols_casa:batchPrefill.existingGame.gols_casa!=null?batchPrefill.existingGame.gols_casa:batchPrefill.gols_casa,gols_fora:batchPrefill.existingGame.gols_fora!=null?batchPrefill.existingGame.gols_fora:batchPrefill.gols_fora}:null)
     || (batchPrefill?{campeonato_id:batchPrefill.campeonato_id,rodada:batchPrefill.rodada,casa_id:batchPrefill.casa_id,fora_id:batchPrefill.fora_id,casa_nome:batchPrefill.casa_nome,fora_nome:batchPrefill.fora_nome,estadio_id:batchPrefill.estadio_id,publico:batchPrefill.publico,gols_casa:batchPrefill.gols_casa,gols_fora:batchPrefill.gols_fora,data:batchPrefill.data||defaultDate}:null)
-    || (futurePrefill?{campeonato_id:futurePrefill.campeonato_id,rodada:futurePrefill.rodada,casa_id:futurePrefill.casa_id,fora_id:futurePrefill.fora_id,data:defaultDate}:null)
+    || (futurePrefill?{campeonato_id:futurePrefill.campeonato_id,rodada:futurePrefill.rodada,casa_id:futurePrefill.casa_id,fora_id:futurePrefill.fora_id,data:futurePrefill.data||defaultDate}:null)
     || {campeonato_id:pins.campeonato_id||(pasteModeInit==='batch'?filter.camp:''),rodada:pins.rodada,data:defaultDate};
   const lineup=buildInitialLineupState(activeEditId,x.casa_id,x.fora_id,x,restored);
   const returningToBatchEdit=Boolean(edit&&lineupBatchQueue?.items?.length);
