@@ -516,4 +516,8 @@ td img.player-sticker{width:34px;height:34px;object-fit:contain;border-radius:0;
 .overdue-item-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
 .overdue-item-actions button{padding:7px 12px;font-size:12px;white-space:nowrap}
 .overdue-dialog-footer{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.closed-gates-check{display:inline-flex;align-items:center;gap:8px;min-height:42px;padding:0 12px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--text);font-size:13px;font-weight:550;cursor:pointer;user-select:none;white-space:nowrap}
+.closed-gates-check input[type=checkbox]{width:16px;height:16px;min-height:0;padding:0;margin:0;accent-color:var(--accent);cursor:pointer;flex-shrink:0}
+.closed-gates-check:has(input:checked){border-color:var(--accent);background:var(--surface2);color:var(--accent)}
+.closed-gates-tag{display:inline-flex;align-items:center;margin-left:5px;padding:1px 6px;border-radius:999px;border:1px solid var(--line);background:var(--surface2);color:var(--muted);font-size:11px;font-weight:600;vertical-align:middle}
 @media(max-width:600px){.overdue-item{flex-direction:column;align-items:stretch}.overdue-item-actions{justify-content:flex-end}}

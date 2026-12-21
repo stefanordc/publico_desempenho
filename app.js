@@ -1723,6 +1723,7 @@ function isoDaysBetween(fromIso,toIso){
   if(!fy||!fm||!fd||!ty||!tm||!td)return 0;
   return Math.floor((Date.UTC(ty,tm-1,td)-Date.UTC(fy,fm-1,fd))/86400000);
 }
+function isClosedGatesGame(j){return Boolean(j?.portoes_fechados)}
 function getOverdueGames(today=todayIso()){
   const filled=gamesWithLineupSet();
   const out=[];
@@ -1730,7 +1731,7 @@ function getOverdueGames(today=todayIso()){
     if(!j||j._pending||!j.data||j.data>=today)continue;
     if(isGamePostponed(j,filled))continue;
     const missingLineup=!filled.has(j.id);
-    const missingAttendance=(Number(j.publico)||0)===0;
+    const missingAttendance=!isClosedGatesGame(j)&&(Number(j.publico)||0)===0;
     if(!missingLineup&&!missingAttendance)continue;
     const reasons=[];
     if(missingLineup)reasons.push('Sem escalação');
@@ -2236,7 +2237,7 @@ function dataFingerprint(){
   return tables.map(t=>{
     const arr=data[t]||[];
     const last=arr.length?arr[arr.length-1]:null;
-    return `${t}:${arr.length}:${last?.id||''}:${last?.adiado??''}:${last?.formato??''}`;
+    return `${t}:${arr.length}:${last?.id||''}:${last?.adiado??''}:${last?.portoes_fechados??''}:${last?.formato??''}`;
   }).join('|');
 }
 function isUserEditingForm(){
@@ -5598,15 +5599,18 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
           data.jogos_futuros=[...(data.jogos_futuros||[]),matchedFuture];
         }
       }
+      const isClosedGatesSchemaErr=Boolean(gamePayload.portoes_fechados)&&(isMissingColumnError(e)||e.code==='PGRST204');
       const isUnregClubSchemaErr=(!gamePayload.casa_id||!gamePayload.fora_id)&&(e.code==='23502'||isMissingColumnError(e));
       const isAssistSchemaErr=(assistRows.length>0||goalEventRows.length>0)&&isMissingTableError(e);
-      const msg=isAssistSchemaErr
-        ?'Execute os arquivos migration_assistencias.sql e migration_gol_eventos.sql no SQL Editor do Supabase antes de salvar gols/assistências.'
-        :isUnregClubSchemaErr
-          ?'Execute o arquivo migration_formatos_clube_avulso.sql no SQL Editor do Supabase antes de salvar partidas com clube não cadastrado.'
-          :isMissingTableError(e)||e.code==='PGRST204'||/column .* does not exist|schema cache/i.test(e.message||'')
-            ?'Execute os arquivos de migração SQL no SQL Editor do Supabase antes de salvar partidas.'
-            :(e.message||'Não foi possível salvar a partida.');
+      const msg=isClosedGatesSchemaErr
+        ?'Execute o arquivo migration_portoes_fechados.sql no SQL Editor do Supabase antes de salvar partidas com portões fechados.'
+        :isAssistSchemaErr
+          ?'Execute os arquivos migration_assistencias.sql e migration_gol_eventos.sql no SQL Editor do Supabase antes de salvar gols/assistências.'
+          :isUnregClubSchemaErr
+            ?'Execute o arquivo migration_formatos_clube_avulso.sql no SQL Editor do Supabase antes de salvar partidas com clube não cadastrado.'
+            :isMissingTableError(e)||e.code==='PGRST204'||/column .* does not exist|schema cache/i.test(e.message||'')
+              ?'Execute os arquivos de migração SQL no SQL Editor do Supabase antes de salvar partidas.'
+              :(e.message||'Não foi possível salvar a partida.');
       const bgErr={
         id:`bgerr-${++optimisticSeq}`,
         type:'game',
@@ -6780,7 +6784,8 @@ function renderGameForm(){
         ${field('Gols fora','gols_fora',x.gols_fora??'','number','min="0" step="1"')}
         ${combo('Fora','fora_id',gameClubOptions(x.campeonato_id,x.casa_id,x.rodada,x.data,activeEditId),x.fora_id)}
         <div class="stadium-field"><button type="button" class="stadium-add" data-new-stadium>+ Cadastrar</button>${combo('Estádio','estadio_id',options('estadios'),x.estadio_id)}<small class="pasted-stadium-hint" data-pasted-stadium-hint hidden></small></div>
-        ${field('Público','publico',x.publico==null?'':fmt(x.publico),'text','inputmode="numeric" autocomplete="off" placeholder="0" pattern="[0-9.]+"')}
+        ${field('Público','publico',x.portoes_fechados?'0':(x.publico==null?'':fmt(x.publico)),'text','inputmode="numeric" autocomplete="off" placeholder="0" pattern="[0-9.]+"')}
+        <label class="closed-gates-check" title="Partida sem entrada de torcedores (não entra na taxa de ocupação média)"><input type="checkbox" name="portoes_fechados" ${x.portoes_fechados?'checked':''}><span>Portões fechados</span></label>
       </div>
       <div class="positions-row" id="positions-row">
         <label>Posição do mandante<input name="posicao_casa" type="number" min="1" step="1" value="${esc(x.posicao_casa??'')}" placeholder="Ex.: 4"></label>
@@ -6800,8 +6805,36 @@ function renderGameForm(){
 
   const f=form;
   const publicInput=f.elements.namedItem('publico');
-  publicInput.addEventListener('input',()=>formatAttendanceInput(publicInput));
-  const values=()=>{const v=Object.fromEntries(new FormData(f));v.publico=String(v.publico??'').replace(/\./g,'');return v};
+  const closedGatesInput=f.elements.namedItem('portoes_fechados');
+  let lastOpenPublicoValue=x.portoes_fechados?'':(x.publico!=null&&Number(x.publico)>0?fmt(x.publico):'');
+  const syncClosedGatesUI=(focusPublico=false)=>{
+    const closed=Boolean(closedGatesInput.checked);
+    if(closed){
+      if(publicInput.value.trim()&&publicInput.value.trim()!=='0')lastOpenPublicoValue=publicInput.value;
+      publicInput.value='0';
+      publicInput.setCustomValidity('');
+      publicInput.disabled=true;
+    }else{
+      publicInput.disabled=false;
+      if(publicInput.value.trim()==='0'){
+        publicInput.value=lastOpenPublicoValue||'';
+        formatAttendanceInput(publicInput);
+      }
+      if(focusPublico)publicInput.focus();
+    }
+    preview();
+  };
+  publicInput.addEventListener('input',()=>{
+    formatAttendanceInput(publicInput);
+    if(!closedGatesInput.checked)lastOpenPublicoValue=publicInput.value;
+  });
+  closedGatesInput.addEventListener('change',()=>syncClosedGatesUI(true));
+  const values=()=>{
+    const v=Object.fromEntries(new FormData(f));
+    v.portoes_fechados=Boolean(closedGatesInput.checked);
+    v.publico=v.portoes_fechados?'0':String(v.publico??'').replace(/\./g,'');
+    return v;
+  };
   const capacity=v=>activeEditId&&x.estadio_id===v.estadio_id?x.capacidade:get('estadios',v.estadio_id)?.capacidade;
   const sideScore=side=>{
     const raw=f.elements.namedItem(side==='casa'?'gols_casa':'gols_fora').value;
@@ -6819,14 +6852,15 @@ function renderGameForm(){
     return st.goals.length===target&&st.goals.every(g=>Boolean(g.autor_id));
   };
   function preview(){
-    const v=values(),cap=capacity(v),manual=activeEditId?get('jogos',activeEditId)?.ocupacao_manual:null,occ=manual!=null?Number(manual):v.publico!==''&&cap?Number(v.publico)*100/cap:null;
+    const v=values(),cap=capacity(v),closed=Boolean(v.portoes_fechados),manual=activeEditId?get('jogos',activeEditId)?.ocupacao_manual:null,occ=closed?null:(manual!=null?Number(manual):v.publico!==''&&cap?Number(v.publico)*100/cap:null);
     $('#capacity').textContent=cap?fmt(cap):'—';
-    $('#occupation').textContent=occ===null?'—':pct(occ)+(manual!=null?' (manual)':'');
-    $('#occupation').classList.toggle('warn',occ>100);
+    $('#occupation').textContent=closed?'Portões fechados':(occ===null?'—':pct(occ)+(manual!=null?' (manual)':''));
+    $('#occupation').classList.toggle('warn',!closed&&occ>100);
     const homeLabel=v.casa_id?name('clubes',v.casa_id):(f.querySelector('[data-key="casa_id"] input[type="text"]')?.value.trim()||'');
     const awayLabel=v.fora_id?name('clubes',v.fora_id):(f.querySelector('[data-key="fora_id"] input[type="text"]')?.value.trim()||'');
     $('#winner').textContent=v.gols_casa===''||v.gols_fora===''||!homeLabel||!awayLabel?'—':Number(v.gols_casa)===Number(v.gols_fora)?'Empate':(Number(v.gols_casa)>Number(v.gols_fora)?homeLabel:awayLabel);
   }
+  if(closedGatesInput.checked)syncClosedGatesUI(false);
 
   const sideControllers={};
   let unidentifiedLineupEntries=[];
@@ -8282,8 +8316,15 @@ function renderGameForm(){
       syncPastedStadiumHint();
     }
     if(singleGame.publico!=null){
-      publicInput.value=fmt(singleGame.publico);
-      publicInput.setCustomValidity('');
+      if(singleGame.publico>0&&closedGatesInput.checked){
+        closedGatesInput.checked=false;
+        publicInput.disabled=false;
+      }
+      if(!closedGatesInput.checked){
+        publicInput.value=fmt(singleGame.publico);
+        lastOpenPublicoValue=publicInput.value;
+        publicInput.setCustomValidity('');
+      }
     }
     if(singleGame.estadioRaw||singleGame.publico!=null)preview();
     const parsed=singleGame.parsed;
@@ -8464,7 +8505,8 @@ function renderGameForm(){
       if(dupInGames)return fail(`Já existe uma partida cadastrada entre ${casaLabelSubmit} (mandante) e ${foraLabelSubmit} (visitante) em ${name('campeonatos',v.campeonato_id)} na temporada ${gameSeasonKey} (Rodada ${dupInGames.rodada}). Repetição só é permitida em campeonatos mistos.`);
     }
     if(v.gols_casa===''||v.gols_fora===''||!Number.isInteger(Number(v.gols_casa))||Number(v.gols_casa)<0||!Number.isInteger(Number(v.gols_fora))||Number(v.gols_fora)<0)return fail('Informe placares válidos (números inteiros maiores ou iguais a zero).');
-    if(v.publico===''||!Number.isInteger(Number(v.publico))||Number(v.publico)<0||Number(v.publico)>2147483647)return fail('Informe um público válido.');
+    const closedGates=Boolean(v.portoes_fechados);
+    if(!closedGates&&(v.publico===''||!Number.isInteger(Number(v.publico))||Number(v.publico)<0||Number(v.publico)>2147483647))return fail('Informe um público válido.');
     const cap=capacity(v);
     if(!cap)return fail('Estádio sem capacidade válida.');
 
@@ -8598,7 +8640,7 @@ function renderGameForm(){
       estadio_id:v.estadio_id,
       gols_casa:golsCasa,
       gols_fora:golsFora,
-      publico:Number(v.publico),
+      publico:closedGates?0:Number(v.publico),
       capacidade:cap,
       posicao_casa:posCasa,
       posicao_fora:posFora,
@@ -8619,8 +8661,10 @@ function renderGameForm(){
     }
     const hasAdiadoColumn=data.jogos.some(j=>Object.prototype.hasOwnProperty.call(j,'adiado'))||Boolean(activeEditId&&get('jogos',activeEditId)?.adiado);
     if(hasAdiadoColumn)gamePayload.adiado=false;
+    const hasClosedGatesCol=data.jogos.some(j=>Object.prototype.hasOwnProperty.call(j,'portoes_fechados'))||closedGates;
+    if(hasClosedGatesCol)gamePayload.portoes_fechados=closedGates;
     const saveOpts={assistRows,goalEventRows,futureGameId:activeFutureGameId,returnToTab,batchItemId:isBatchMode?activeBatchItem.id:null,editIdOverride:activeEditId};
-    if(gamePayload.publico>cap&&(activeEditId?get('jogos',activeEditId)?.ocupacao_manual:null)==null){
+    if(!closedGates&&gamePayload.publico>cap&&(activeEditId?get('jogos',activeEditId)?.ocupacao_manual:null)==null){
       $('#warning-text').textContent=`A ocupação calculada é ${pct(gamePayload.publico*100/cap)}. Deseja salvar mesmo assim?`;
       const dialog=$('#warning');
       $('#cancel-warning').onclick=()=>dialog.close();
@@ -8892,7 +8936,14 @@ function renderGameList(){
         :`<label class="table-check" title="Marcar jogo como adiado"><input type="checkbox" data-postpone-game="${esc(j.id)}"></label>`;
     const casaCell=j.casa_id?esc(name('clubes',j.casa_id)):`<span class="unreg-club" title="Clube não cadastrado">${esc(gameClubName(j,'casa'))}</span>`;
     const foraCell=j.fora_id?esc(name('clubes',j.fora_id)):`<span class="unreg-club" title="Clube não cadastrado">${esc(gameClubName(j,'fora'))}</span>`;
-    return [date(j.data),esc(name('campeonatos',j.campeonato_id)),esc(j.rodada),casaCell,fmt(j.gols_casa),fmt(j.gols_fora),foraCell,esc(name('estadios',j.estadio_id)),fmt(j.publico),`<span class="${j.ocupacao>100?'warn':''}">${pct(j.ocupacao)}</span>${j.ocupacao_manual!=null?' <small title="Valor editado manualmente">manual</small>':''}${j._pending?'':` <button type="button" class="secondary" data-occupancy="${esc(j.id)}" title="Editar taxa de ocupação" aria-label="Editar taxa de ocupação">✎</button>`}`,esc(gameWinnerLabel(j)),adiadoCell,j._pending?'<span class="saving-pill">Salvando…</span>':actions(j)];
+    const closedGates=isClosedGatesGame(j);
+    const publicoCell=closedGates
+      ?`${fmt(j.publico)} <span class="closed-gates-tag" title="Partida com portões fechados (não contabilizada na taxa de ocupação média)">Portões fechados</span>`
+      :fmt(j.publico);
+    const ocupacaoCell=closedGates
+      ?'<span class="muted-tag" title="Partida com portões fechados — não contabilizada na taxa de ocupação média">Portões fechados</span>'
+      :`<span class="${j.ocupacao>100?'warn':''}">${pct(j.ocupacao)}</span>${j.ocupacao_manual!=null?' <small title="Valor editado manualmente">manual</small>':''}${j._pending?'':` <button type="button" class="secondary" data-occupancy="${esc(j.id)}" title="Editar taxa de ocupação" aria-label="Editar taxa de ocupação">✎</button>`}`;
+    return [date(j.data),esc(name('campeonatos',j.campeonato_id)),esc(j.rodada),casaCell,fmt(j.gols_casa),fmt(j.gols_fora),foraCell,esc(name('estadios',j.estadio_id)),publicoCell,ocupacaoCell,esc(gameWinnerLabel(j)),adiadoCell,j._pending?'<span class="saving-pill">Salvando…</span>':actions(j)];
   });
   const visible=all.slice(start,end);
   const p=table(['','Data','Campeonato','Rodada','Casa','Gols casa','Gols fora','Fora','Estádio','Público','Tx. ocupação','Vencedor','Adiado','Ações'],rows.map((row,i)=>{
@@ -9185,7 +9236,7 @@ function clubStadiumSection(clubId,games,total){
   const stadium=get('estadios',mostUsed)||data.estadios.find(e=>stadiumClubIds(e).includes(clubId));
   if(!stadium){panel('<div class="empty">Nenhum estádio cadastrado para este clube.</div>');return}
   const share=Math.min(1,Math.max(0,(occupancy??0)/100));
-  const p=panel(`<div class="stadium-head">${lazyImg(stadium,'estadios')}<div><h2>${esc(stadium.nome)}</h2><p>Capacidade: ${fmt(stadium.capacidade)}</p></div></div><div class="seat-legend"><span class="taken">Ocupado${occupancy===null?'':` (${pct(occupancy)})`}</span><span class="free">Livre</span></div><h3>Vista de cima</h3>${stadiumTopView(share)}<h3>Vista de dentro do campo</h3>${stadiumInsideView(share)}<p class="stadium-note">${occupancy===null?'Sem jogos em casa neste filtro.':'Ilustração de um estádio padrão: a proporção de cadeiras verdes representa a ocupação média, não os lugares reais.'}</p>`);
+  const p=panel(`<div class="stadium-head">${lazyImg(stadium,'estadios')}<div><h2>${esc(stadium.nome)}</h2><p>Capacidade: ${fmt(stadium.capacidade)}</p></div></div><div class="seat-legend"><span class="taken">Ocupado${occupancy===null?'':` (${pct(occupancy)})`}</span><span class="free">Livre</span></div><h3>Vista de cima</h3>${stadiumTopView(share)}<h3>Vista de dentro do campo</h3>${stadiumInsideView(share)}<p class="stadium-note">${occupancy===null?(homeGames.length?'Sem jogos com entrada de torcedores neste filtro.':'Sem jogos em casa neste filtro.'):'Ilustração de um estádio padrão: a proporção de cadeiras verdes representa a ocupação média, não os lugares reais.'}</p>`);
   p.id='club-stadium';
   ensureImagesLoaded('estadios',[stadium.id]);
 }
@@ -9742,7 +9793,7 @@ function renderCampStandingsTab(campObj){
       <td><strong>${fmt(j.gols_casa)} x ${fmt(j.gols_fora)}</strong></td>
       <td class="col-left">${awayCell}</td>
       <td class="col-left">${esc(name('estadios',j.estadio_id))}</td>
-      <td>${fmt(j.publico)}</td>
+      <td>${isClosedGatesGame(j)?'<span class="muted-tag" title="Público: 0 (Portões fechados)">Portões fechados</span>':fmt(j.publico)}</td>
     </tr>`;
   }).join('');
 
@@ -10508,10 +10559,16 @@ function jogadoresPage(){
 }
 const metricNames={jogos:'Jogos',media:'Média público',total:'Público total',max:'Maior público',min:'Menor público',ocup:'Média tx. ocupação'};
 const campMetricNames={media:'Média de público',total:'Público total',ocup:'Taxa de ocupação média',max:'Maior público',min:'Menor público'};
-function stats(js){if(!js.length)return {jogos:0,media:0,total:0,max:0,min:0,ocup:0};const total=js.reduce((s,j)=>s+j.publico,0),max=js.reduce((a,b)=>a.publico>=b.publico?a:b),min=js.reduce((a,b)=>a.publico<=b.publico?a:b);return {jogos:js.length,media:total/js.length,total,max:max.publico,min:min.publico,ocup:js.reduce((s,j)=>s+Number(j.ocupacao),0)/js.length,maxJ:max,minJ:min}}
+function stats(js){
+  if(!js.length)return {jogos:0,media:0,total:0,max:0,min:0,ocup:null,ocupCount:0};
+  const total=js.reduce((s,j)=>s+j.publico,0),max=js.reduce((a,b)=>a.publico>=b.publico?a:b),min=js.reduce((a,b)=>a.publico<=b.publico?a:b);
+  const ocupGames=js.filter(j=>!isClosedGatesGame(j));
+  const ocup=ocupGames.length?ocupGames.reduce((s,j)=>s+Number(j.ocupacao),0)/ocupGames.length:null;
+  return {jogos:js.length,media:total/js.length,total,max:max.publico,min:min.publico,ocup,ocupCount:ocupGames.length,maxJ:max,minJ:min};
+}
 function describe(j){return j?`${gameClubName(j,'casa')} ${j.gols_casa} x ${j.gols_fora} ${gameClubName(j,'fora')} · ${date(j.data)} · ${name('campeonatos',j.campeonato_id)}`:''}
 function shortMatch(j){return j?`${gameClubName(j,'casa')} ${j.gols_casa}x${j.gols_fora} ${gameClubName(j,'fora')}`:''}
-function statCells(s){return [fmt(s.jogos),fmt(s.media),fmt(s.total),`<span title="${esc(describe(s.maxJ))}">${fmt(s.max)}</span>`,`<span title="${esc(describe(s.minJ))}">${fmt(s.min)}</span>`,pct(s.ocup)]}
+function statCells(s){return [fmt(s.jogos),fmt(s.media),fmt(s.total),`<span title="${esc(describe(s.maxJ))}">${fmt(s.max)}</span>`,`<span title="${esc(describe(s.minJ))}">${fmt(s.min)}</span>`,s.ocupCount?pct(s.ocup):'—']}
 function group(js,key){let m=new Map();for(const j of js){const k=key(j);if(!m.has(k))m.set(k,[]);m.get(k).push(j)}return m}
 function sortTableRows(rows,columns,sort){
   const firstSortable=columns.find(c=>c.sortable!==false)||columns[0];
@@ -10620,7 +10677,7 @@ function analise(){
     let js=filtered();
     if(filter.club)js=js.filter(j=>j.casa_id===filter.club);
     const s=stats(js);
-    metrics([['Jogos',fmt(s.jogos)],['Média público',js.length?fmt(s.media):'—'],['Público total',fmt(s.total)],['Média ocupação',js.length?pct(s.ocup):'—']]);
+    metrics([['Jogos',fmt(s.jogos)],['Média público',js.length?fmt(s.media):'—'],['Público total',fmt(s.total)],['Média ocupação',s.ocupCount?pct(s.ocup):'—']]);
     const clubCols=[
       {key:'nome',label:'Clube',type:'string',defaultDir:'asc'},
       {key:'jogos',label:'Jogos',type:'number',defaultDir:'desc'},
@@ -10651,7 +10708,7 @@ function analise(){
       if(prev)prev.replaceWith(p);
     };
     renderClubTable();
-    const points=[...group(js,j=>j.data.slice(0,7))].sort(([a],[b])=>a.localeCompare(b)).map(([label,arr])=>({label:label.slice(5)+'/'+label.slice(0,4),value:stats(arr)[filter.metric]}));
+    const points=[...group(js,j=>j.data.slice(0,7))].sort(([a],[b])=>a.localeCompare(b)).map(([label,arr])=>({label:label.slice(5)+'/'+label.slice(0,4),value:stats(arr)[filter.metric]})).filter(pt=>pt.value!=null);
     chart(points,'Evolução mensal dos mandantes',filter.metric);
     return;
   }
@@ -10660,7 +10717,7 @@ function analise(){
     if(!campMetricNames[filter.metric])filter.metric='media';
     filters({club:false,metric:true,metricOptions:campMetricNames});
     const js=filtered(),s=stats(js);
-    metrics([['Jogos',fmt(s.jogos)],['Média de público',js.length?fmt(s.media):'—'],['Público total',fmt(s.total)],['Taxa de ocupação média',js.length?pct(s.ocup):'—']]);
+    metrics([['Jogos',fmt(s.jogos)],['Média de público',js.length?fmt(s.media):'—'],['Público total',fmt(s.total)],['Taxa de ocupação média',s.ocupCount?pct(s.ocup):'—']]);
     const campCols=[
       {key:'nome',label:'Campeonato',type:'string',defaultDir:'asc'},
       {key:'media',label:'Média de público',type:'number',defaultDir:'desc'},
@@ -10679,7 +10736,7 @@ function analise(){
           img(get('campeonatos',id))+esc(campName),
           fmt(st.media),
           fmt(st.total),
-          pct(st.ocup),
+          st.ocupCount?pct(st.ocup):'—',
           `<span title="${esc(describe(st.maxJ))}">${fmt(st.max)}</span>`,
           `<span title="${esc(describe(st.minJ))}">${fmt(st.min)}</span>`
         ]
@@ -10700,7 +10757,7 @@ function analise(){
         label:row.values.nome,
         value:row.s[metric],
         detail:metric==='max'?describe(row.s.maxJ):metric==='min'?describe(row.s.minJ):''
-      }));
+      })).filter(pt=>pt.value!=null);
       const cp=chart(points,'Comparação entre campeonatos',metric,{
         metricLabel:campMetricNames[metric],
         pointGap:112,
@@ -10750,7 +10807,7 @@ function analise(){
     ['Jogos',fmt(s.jogos),{sub:`${fmt(roundData.length)} ${roundData.length===1?'rodada':'rodadas'}`}],
     ['Média de público',js.length?fmt(s.media):'—'],
     ['Público total',fmt(s.total)],
-    ['Taxa de ocupação média',js.length?pct(s.ocup):'—'],
+    ['Taxa de ocupação média',s.ocupCount?pct(s.ocup):'—'],
     ['Maior público',js.length?fmt(s.max):'—',js.length?{sub:shortMatch(s.maxJ),title:describe(s.maxJ)}:null],
     ['Menor público',js.length?fmt(s.min):'—',js.length?{sub:shortMatch(s.minJ),title:describe(s.minJ)}:null]
   ]);
@@ -10766,7 +10823,7 @@ function analise(){
       label:rodada,
       value:st[metricKey],
       detail:metricKey==='max'?describe(st.maxJ):metricKey==='min'?describe(st.minJ):''
-    }));
+    })).filter(pt=>pt.value!=null);
     chart(pts,chartTitle,metricKey,{
       metricLabel:campMetricNames[metricKey],
       emptyText:'Nenhuma partida encontrada para os filtros selecionados.'
@@ -10788,7 +10845,7 @@ function analise(){
       fmt(st.jogos),
       fmt(st.media),
       fmt(st.total),
-      pct(st.ocup),
+      st.ocupCount?pct(st.ocup):'—',
       `<span title="${esc(describe(st.maxJ))}">${fmt(st.max)}</span>`,
       `<span title="${esc(describe(st.minJ))}">${fmt(st.min)}</span>`
     ]
@@ -10824,4 +10881,4 @@ function desempenho(){
   };
   renderPerfTable();
 }
-function home(){content.innerHTML='';const active=realizedGames();let s=stats(active);metrics([['Partidas',fmt(s.jogos)],['Clubes',fmt(data.clubes.length)],['Campeonatos',fmt(data.campeonatos.length)],['Estádios',fmt(data.estadios.length)],['Público total',fmt(s.total)],['Média ocupação',s.jogos?pct(s.ocup):'—']]);const p=panel('<h2>Seu espaço de análise</h2><p>Cadastre campeonatos, clubes e estádios antes de registrar partidas. Os indicadores são calculados apenas com seus registros reais.</p><div class="actions"><button data-go="cadastros">Cadastrar dados</button><button class="secondary" data-go="jogos">Registrar partida</button></div>');p.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>navigate(b.dataset.go));let points=[...group(active,j=>j.data.slice(0,7))].sort(([a],[b])=>a.localeCompare(b)).map(([label,arr])=>({label:label.slice(5)+'/'+label.slice(0,4),value:stats(arr).media}));chart(points,'Evolução mensal do público','media')}
+function home(){content.innerHTML='';const active=realizedGames();let s=stats(active);metrics([['Partidas',fmt(s.jogos)],['Clubes',fmt(data.clubes.length)],['Campeonatos',fmt(data.campeonatos.length)],['Estádios',fmt(data.estadios.length)],['Público total',fmt(s.total)],['Média ocupação',s.ocupCount?pct(s.ocup):'—']]);const p=panel('<h2>Seu espaço de análise</h2><p>Cadastre campeonatos, clubes e estádios antes de registrar partidas. Os indicadores são calculados apenas com seus registros reais.</p><div class="actions"><button data-go="cadastros">Cadastrar dados</button><button class="secondary" data-go="jogos">Registrar partida</button></div>');p.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>navigate(b.dataset.go));let points=[...group(active,j=>j.data.slice(0,7))].sort(([a],[b])=>a.localeCompare(b)).map(([label,arr])=>({label:label.slice(5)+'/'+label.slice(0,4),value:stats(arr).media}));chart(points,'Evolução mensal do público','media')}
