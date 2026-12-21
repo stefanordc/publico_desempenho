@@ -145,15 +145,41 @@ async function decodeImageBlob(blob){
     }
   }
 }
-async function imageBlobToWebp(blob){
+async function imageBlobToWebp(blob,{trimTransparent=false}={}){
   const dec=await decodeImageBlob(blob);
   try{
-    const canvas=document.createElement('canvas');
     const scale=Math.min(1,720/Math.max(dec.w,dec.h));
-    canvas.width=Math.max(1,Math.round(dec.w*scale));
-    canvas.height=Math.max(1,Math.round(dec.h*scale));
-    canvas.getContext('2d').drawImage(dec.src,0,0,canvas.width,canvas.height);
-    return canvas.toDataURL('image/webp',.8);
+    const sw=Math.max(1,Math.round(dec.w*scale));
+    const sh=Math.max(1,Math.round(dec.h*scale));
+    const canvas=document.createElement('canvas');
+    canvas.width=sw;
+    canvas.height=sh;
+    const ctx=canvas.getContext('2d',{willReadFrequently:trimTransparent});
+    ctx.drawImage(dec.src,0,0,sw,sh);
+    if(trimTransparent){
+      const d=ctx.getImageData(0,0,sw,sh).data;
+      let minX=sw,minY=sh,maxX=-1,maxY=-1;
+      for(let y=0;y<sh;y++){
+        for(let x=0;x<sw;x++){
+          if(d[(y*sw+x)*4+3]>5){
+            if(x<minX)minX=x;
+            if(x>maxX)maxX=x;
+            if(y<minY)minY=y;
+            if(y>maxY)maxY=y;
+          }
+        }
+      }
+      if(maxX>=minX&&maxY>=minY&&(minX>2||minY>2||maxX<sw-3||maxY<sh-3)){
+        const bw=maxX-minX+1, bh=maxY-minY+1;
+        const pad=Math.max(2,Math.round(Math.max(bw,bh)*0.02));
+        const out=document.createElement('canvas');
+        out.width=bw+pad*2;
+        out.height=bh+pad*2;
+        out.getContext('2d').drawImage(canvas,minX,minY,bw,bh,pad,pad,bw,bh);
+        return out.toDataURL('image/webp',.86);
+      }
+    }
+    return canvas.toDataURL('image/webp',.84);
   }finally{dec.close()}
 }
 const MP_VISION_URL='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs';
@@ -482,10 +508,10 @@ function verifyImageUrlLoads(url){
     im.src=url;
   });
 }
-async function fetchPhotoAsImage(url,{asPlayerSticker=false}={}){
+async function fetchPhotoAsImage(url,{asPlayerSticker=false,asLogoSticker=false}={}){
   const cleanUrl=String(url??'').trim();
   if(!cleanUrl||!/^https?:\/\/\S+$/i.test(cleanUrl))return null;
-  const convert=blob=>asPlayerSticker?imageBlobToPlayerSticker(blob):imageBlobToWebp(blob);
+  const convert=blob=>asPlayerSticker?imageBlobToPlayerSticker(blob):imageBlobToWebp(blob,{trimTransparent:asLogoSticker});
   try{
     const res=await fetch(cleanUrl,{mode:'cors',referrerPolicy:'no-referrer'});
     if(res.ok){
@@ -3542,14 +3568,15 @@ async function syncStadiumClubsInDb(stadiumId,clubIds,wasEdit){
 }
 function roundClubIds(games,campId,round,gameDate,editId){const key=String(round??'').trim().toLowerCase(),year=String(gameDate??'').slice(0,4);if(!campId||!key||!year)return new Set();return new Set(games.filter(j=>j.id!==editId&&j.campeonato_id===campId&&j.data.slice(0,4)===year&&String(j.rodada).trim().toLowerCase()===key).flatMap(j=>[j.casa_id,j.fora_id]).filter(Boolean))}
 function gameClubOptions(campId,excludeId,round,gameDate,editId){const blocked=roundClubIds(data.jogos,campId,round,gameDate,editId);return matchClubOptions(campId,excludeId).filter(x=>!blocked.has(x.id))}
-function bindPaste(root, state={get:()=>image,set:v=>{image=v}}, message=notify, {onManualChange=()=>{},asPlayerSticker=false}={}){
+function bindPaste(root, state={get:()=>image,set:v=>{image=v}}, message=notify, {onManualChange=()=>{},asPlayerSticker=false,asLogoSticker=false}={}){
   const el=root.querySelector('.paste');
   let generation=0, loading=false, loadingLabel='', failedUrl=null, retryFn=null;
+  const imgClass=asPlayerSticker?' class="player-sticker"':asLogoSticker?' class="logo-sticker"':'';
   function draw(){
     const value=state.get();
     el.classList.toggle('is-loading',loading&&!value);
     if(value&&!loading){
-      el.innerHTML=`<img src="${esc(value)}" alt="Imagem colada"${asPlayerSticker?' class="player-sticker"':''} referrerpolicy="no-referrer"><span>Ctrl+V para substituir</span>`;
+      el.innerHTML=`<img src="${esc(value)}" alt="Imagem colada"${imgClass} referrerpolicy="no-referrer"><span>Ctrl+V para substituir</span>`;
     }else if(loading){
       el.innerHTML=`<span>${esc(loadingLabel||'Carregando foto vinculada…')}</span>`;
     }else if(failedUrl){
@@ -3569,7 +3596,7 @@ function bindPaste(root, state={get:()=>image,set:v=>{image=v}}, message=notify,
       onManualChange();
       if(loading)draw();
       try{
-        const webp=asPlayerSticker?await imageBlobToPlayerSticker(file):await imageBlobToWebp(file);
+        const webp=asPlayerSticker?await imageBlobToPlayerSticker(file):await imageBlobToWebp(file,{trimTransparent:asLogoSticker});
         if(current!==generation||!el.isConnected)return;
         loading=false;loadingLabel='';
         state.set(webp);draw();message(asPlayerSticker?'Figurinha pronta para salvar.':'Imagem pronta para salvar.');root.querySelector('button[type="submit"]')?.focus();
@@ -3585,7 +3612,7 @@ function bindPaste(root, state={get:()=>image,set:v=>{image=v}}, message=notify,
     loading=true;loadingLabel=asPlayerSticker?'Baixando e recortando foto em figurinha…':'Carregando imagem da URL…';failedUrl=null;retryFn=null;
     onManualChange();
     draw();
-    const loaded=await fetchPhotoAsImage(urlMatch[0],{asPlayerSticker});
+    const loaded=await fetchPhotoAsImage(urlMatch[0],{asPlayerSticker,asLogoSticker});
     if(current!==generation||!el.isConnected)return;
     loading=false;loadingLabel='';
     if(loaded){
@@ -4918,7 +4945,7 @@ function cadastros(){
   const p=panel(`<h2>${edit?'Editar':'Novo cadastro'}</h2><form><div class="formgrid">${field('Nome','nome',x.nome)}${paisMarkup}${stadium?field('Capacidade','capacidade',x.capacidade,'number','min="1" step="1"')+stadiumClubsField('stadium_club_pick'):''}</div>${campFormatMarkup}<p>${label}</p><div class="paste" tabindex="0" role="group" aria-label="Cole a imagem"></div><div class="actions"><button type="submit">Salvar</button><button type="button" class="secondary" data-clear-image>Remover imagem</button>${edit?'<button type="button" class="secondary" data-cancel>Cancelar</button>':''}</div></form>`);
   const form=p.querySelector('form'), paisInput=form.elements.namedItem('pais');
   let manualEntityImageTouched=false;
-  const entityPasteCtrl=bindPaste(p,undefined,notify,{onManualChange:()=>{manualEntityImageTouched=true},asPlayerSticker:!stadium});
+  const entityPasteCtrl=bindPaste(p,undefined,notify,{onManualChange:()=>{manualEntityImageTouched=true},asLogoSticker:!stadium});
   if(stadium&&edit&&!hasImageLoaded('estadios',edit)){
     const editTarget=edit;
     entityPasteCtrl.setLoading(true);

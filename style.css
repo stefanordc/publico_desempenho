@@ -477,6 +477,7 @@ dialog:not([open]){display:none!important}
 img.logo-sticker{filter:var(--sticker-filter)}
 td img.player-sticker{width:34px;height:34px;object-fit:contain;border-radius:0;filter:var(--sticker-filter)}
 .paste img.player-sticker{width:64px;height:64px;object-fit:contain;filter:var(--sticker-filter)}
+.paste img.logo-sticker{max-width:88px;max-height:72px;object-fit:contain;filter:var(--sticker-filter)}
 .leader-photo img.player-sticker{width:40px;height:40px;margin:0}
 .player-cell img.player-sticker{width:36px;height:36px;margin:0}
 .duo-pos-sub{display:block;font-size:11.5px;color:var(--muted);font-weight:450;margin-top:1px}
