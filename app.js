@@ -1402,7 +1402,7 @@ const GAME_PAGE_SIZE=50, CLUB_PAGE_SIZE=20, PLAYER_PAGE_SIZE=50;
 let gamePage=1, clubPage=1, playerPage=1, roundCamp='', clubStatsId='', playerClubFilter='', selectedPlayerIds=new Set(), lastSelectedPlayerId=null, clubSort={key:'media',dir:'desc'}, campSort={key:'media',dir:'desc'}, roundSort={key:'rodada',dir:'asc'}, clubPosSort={key:'pos',dir:'asc'}, playerSort={key:'nome_popular',dir:'asc'}, perfSort={key:'p',dir:'desc'};
 let clubList={camp:'',season:'current'}, clubView={camp:'',season:'current'}, clubCardPage=1, scorerSort={key:'gols',dir:'desc'};
 let campViewId='', campTab='classificacao', campCardPage=1, campStandingsState={season:'',round:'',autoRound:true,gamesScope:'round',futuresScope:'round'}, campLeaderFilter={season:'',club:'',pos:'',query:''};
-let jogadoresTab='artilharia', jogadoresFilter={season:'current',camp:'',club:'',pos:'',query:''}, duplasMode='combined';
+let jogadoresTab='artilharia', jogadoresFilter={periodMode:'season',season:'current',year:'current',camp:'',club:'',pos:'',query:''}, duplasMode='combined';
 const names={danger:['Danger','Exclusões em massa que não podem ser desfeitas.'],home:['Visão geral','Acompanhe os indicadores da sua base de futebol.'],cadastros:['Cadastros','Gerencie campeonatos, clubes, estádios e jogadores.'],jogos:['Jogos','Consulte indicadores e registre partidas com escalações e gols.'],clubes:['Clubes','Escolha um clube para ver os resultados, a tabela, o elenco e o público.'],campeonato:['Campeonato','Escolha um campeonato para ver a classificação, artilharia, assistências e participações em gols.'],jogadores:['Jogadores','Rankings de artilharia, assistências, participação em gols e duplas de ataque.'],analise:['Análise de público','Compare clubes, campeonatos e rodadas.'],desempenho:['Desempenho','Classificação e indicadores de cada clube.']};
 const tableIndexCache=new Map();
 function get(t,id){
@@ -2420,7 +2420,7 @@ window.addEventListener('popstate',()=>{
   render();
   syncingPopstate=false;
 });
-function navigate(p){selectedGameIds.clear();gamePage=1;futurePage=1;postponedPage=1;clubPage=1;playerPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';jogosTab='realizados';jogosAutoRound=true;pendingFuturePrefill=null;lineupBatchQueue=null;lastInsertedGame=null;returnToGameFormAfterEdit=false;editingBatchItemIndex=null;initialLineupPasteMode='single';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};perfSort={key:'p',dir:'desc'};clubStatsId='';clubList={camp:'',season:'current'};clubCardPage=1;campViewId='';campTab='classificacao';campCardPage=1;campStandingsState={season:'',round:'',autoRound:true,gamesScope:'round',futuresScope:'round'};campLeaderFilter={season:'',club:'',pos:'',query:''};jogadoresTab='artilharia';jogadoresFilter={season:'current',camp:'',club:'',pos:'',query:''};duplasMode='combined';page=p;edit=null;image=null;filter={camp:'',year:'',club:'',round:'',metric:'media',lineup:'with',attendance:'all'};const noticeMsg=schemaNoticeMessage();notify(noticeMsg,Boolean(noticeMsg));render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
+function navigate(p){selectedGameIds.clear();gamePage=1;futurePage=1;postponedPage=1;clubPage=1;playerPage=1;roundCamp='';playerClubFilter='';selectedPlayerIds.clear();lastSelectedPlayerId=null;jogosView='list';jogosTab='realizados';jogosAutoRound=true;pendingFuturePrefill=null;lineupBatchQueue=null;lastInsertedGame=null;returnToGameFormAfterEdit=false;editingBatchItemIndex=null;initialLineupPasteMode='single';clubSort={key:'media',dir:'desc'};campSort={key:'media',dir:'desc'};roundSort={key:'rodada',dir:'asc'};clubPosSort={key:'pos',dir:'asc'};playerSort={key:'nome_popular',dir:'asc'};perfSort={key:'p',dir:'desc'};clubStatsId='';clubList={camp:'',season:'current'};clubCardPage=1;campViewId='';campTab='classificacao';campCardPage=1;campStandingsState={season:'',round:'',autoRound:true,gamesScope:'round',futuresScope:'round'};campLeaderFilter={season:'',club:'',pos:'',query:''};jogadoresTab='artilharia';jogadoresFilter={periodMode:'season',season:'current',year:'current',camp:'',club:'',pos:'',query:''};duplasMode='combined';page=p;edit=null;image=null;filter={camp:'',year:'',club:'',round:'',metric:'media',lineup:'with',attendance:'all'};const noticeMsg=schemaNoticeMessage();notify(noticeMsg,Boolean(noticeMsg));render()}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
 function render({replaceUrl=false}={}){activePlayersView=null;syncUrl(replaceUrl);renderPositionConflicts();updateOverdueNotificationUI();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#heading').textContent=names[page][0];$('#subtitle').textContent=names[page][1];document.title=`${names[page][0]} · Público & Desempenho`;({home, cadastros, jogos, clubes, campeonato, jogadores:jogadoresPage, analise, desempenho, danger}[page])()}
 function tabs(items,value,fn){const div=document.createElement('div');div.className='tabs';items.forEach(([id,label])=>{const b=document.createElement('button');b.textContent=label;b.classList.toggle('active',id===value);b.onclick=()=>fn(id);div.append(b)});content.append(div)}
 function panel(html){const el=document.createElement('div');el.className='panel';el.innerHTML=html;content.append(el);return el}
@@ -10268,28 +10268,53 @@ function jogadoresPage(){
   const campItems=options('campeonatos');
   if(jogadoresFilter.camp&&!get('campeonatos',jogadoresFilter.camp))jogadoresFilter.camp='';
   const selectedCampObj=jogadoresFilter.camp?get('campeonatos',jogadoresFilter.camp):null;
+  const campScopeGames=allRealized.filter(j=>!jogadoresFilter.camp||j.campeonato_id===jogadoresFilter.camp);
   const campScopeCamps=selectedCampObj?[selectedCampObj]:(data.campeonatos||[]);
   const currentSeasons=[...new Set(campScopeCamps.map(c=>canonicalSeasonKey(seasonOf(todayIso(),c.pais))))].filter(Boolean);
-  const allSeasons=[...new Set(allRealized.filter(j=>!jogadoresFilter.camp||j.campeonato_id===jogadoresFilter.camp).map(j=>canonicalSeasonKey(gameSeason(j))))]
+  const allSeasons=[...new Set(campScopeGames.map(j=>canonicalSeasonKey(gameSeason(j))))]
     .filter(Boolean)
     .sort((a,b)=>(seasonStartYear(b)||0)-(seasonStartYear(a)||0)||b.localeCompare(a,'pt-BR'));
   if(jogadoresFilter.season&&jogadoresFilter.season!=='current'&&!allSeasons.includes(jogadoresFilter.season)){
     jogadoresFilter.season='current';
   }
+  const currentYear=todayIso().slice(0,4);
+  const allYears=[...new Set(campScopeGames.map(j=>String(j.data||'').slice(0,4)).filter(y=>/^\d{4}$/.test(y)))]
+    .sort((a,b)=>b.localeCompare(a,'pt-BR'));
+  if(jogadoresFilter.year&&jogadoresFilter.year!=='current'&&!allYears.includes(jogadoresFilter.year)){
+    jogadoresFilter.year='current';
+  }
+  const isYearMode=jogadoresFilter.periodMode==='year';
   const clubOpts=jogadoresFilter.camp?matchClubOptions(jogadoresFilter.camp):options('clubes');
   if(jogadoresFilter.club&&!clubOpts.some(c=>c.id===jogadoresFilter.club))jogadoresFilter.club='';
   const posList=PLAYER_POSITIONS.filter(pos=>pos!=='Técnico');
 
-  const seasonLabel=jogadoresFilter.season==='current'
-    ? `Temporada atual (${currentSeasons.join(' · ')||canonicalSeasonKey(seasonOf(todayIso()))})`
-    : jogadoresFilter.season
-      ? jogadoresFilter.season
-      : 'Todas as temporadas';
+  const seasonLabel=isYearMode
+    ? (jogadoresFilter.year==='current'
+        ? `Ano atual (${currentYear})`
+        : jogadoresFilter.year
+          ? `Ano ${jogadoresFilter.year}`
+          : 'Todos os anos')
+    : (jogadoresFilter.season==='current'
+        ? `Temporada atual (${currentSeasons.join(' · ')||canonicalSeasonKey(seasonOf(todayIso()))})`
+        : jogadoresFilter.season
+          ? jogadoresFilter.season
+          : 'Todas as temporadas');
+
+  const periodSelectMarkup=isYearMode
+    ? `<label>Ano<select id="jg-year"><option value="current" ${jogadoresFilter.year==='current'?'selected':''}>Atual (${esc(currentYear)})</option><option value="" ${jogadoresFilter.year===''?'selected':''}>Todos</option>${allYears.map(y=>`<option value="${esc(y)}" ${jogadoresFilter.year===y?'selected':''}>${esc(y)}</option>`).join('')}</select></label>`
+    : `<label>Temporada<select id="jg-season"><option value="current" ${jogadoresFilter.season==='current'?'selected':''}>Atual (${esc(currentSeasons.join(' · ')||canonicalSeasonKey(seasonOf(todayIso())))})</option><option value="" ${jogadoresFilter.season===''?'selected':''}>Todas</option>${allSeasons.map(s=>`<option value="${esc(s)}" ${jogadoresFilter.season===s?'selected':''}>${esc(s)}</option>`).join('')}</select></label>`;
 
   const filterBar=document.createElement('div');
   filterBar.className='filters camp-leader-filters';
   filterBar.innerHTML=`
-    <label>Temporada<select id="jg-season"><option value="current" ${jogadoresFilter.season==='current'?'selected':''}>Atual (${esc(currentSeasons.join(' · ')||canonicalSeasonKey(seasonOf(todayIso())))})</option><option value="" ${jogadoresFilter.season===''?'selected':''}>Todas</option>${allSeasons.map(s=>`<option value="${esc(s)}" ${jogadoresFilter.season===s?'selected':''}>${esc(s)}</option>`).join('')}</select></label>
+    <div class="jg-period-slicer">
+      <span class="jg-slicer-label">Visualizar por</span>
+      <div class="lineup-mode-switch" role="tablist" aria-label="Agrupar por temporada ou ano">
+        <button type="button" role="tab" class="lineup-mode-btn${!isYearMode?' active':''}" data-jg-period="season" aria-selected="${!isYearMode}">Por temporada</button>
+        <button type="button" role="tab" class="lineup-mode-btn${isYearMode?' active':''}" data-jg-period="year" aria-selected="${isYearMode}">Por ano</button>
+      </div>
+    </div>
+    ${periodSelectMarkup}
     ${combo('Campeonato','jg_camp',campItems,jogadoresFilter.camp,true)}
     ${combo('Clube','jg_club',clubOpts,jogadoresFilter.club,true)}
     <label>Posição<select id="jg-pos"><option value="">Todas</option>${posList.map(pos=>`<option value="${esc(pos)}" ${jogadoresFilter.pos===pos?'selected':''}>${esc(pos)}</option>`).join('')}</select></label>
@@ -10302,7 +10327,13 @@ function jogadoresPage(){
   host.id='jogadores-ranking-host';
   content.append(host);
 
-  const matchesSeason=j=>{
+  const matchesPeriod=j=>{
+    if(isYearMode){
+      if(!jogadoresFilter.year)return true;
+      const gy=String(j.data||'').slice(0,4);
+      if(jogadoresFilter.year==='current')return gy===currentYear;
+      return gy===jogadoresFilter.year;
+    }
     if(!jogadoresFilter.season)return true;
     const gs=canonicalSeasonKey(gameSeason(j));
     if(jogadoresFilter.season==='current'){
@@ -10310,7 +10341,7 @@ function jogadoresPage(){
     }
     return gs===jogadoresFilter.season;
   };
-  const scopeGames=allRealized.filter(j=>(!jogadoresFilter.camp||j.campeonato_id===jogadoresFilter.camp)&&matchesSeason(j));
+  const scopeGames=campScopeGames.filter(matchesPeriod);
   const clubFilter=jogadoresFilter.club;
 
   let renderContent=()=>{};
@@ -10548,12 +10579,21 @@ function jogadoresPage(){
     };
   }
 
-  filterBar.querySelector('#jg-season').onchange=e=>{jogadoresFilter.season=e.target.value;render()};
+  filterBar.querySelectorAll('[data-jg-period]').forEach(btn=>{
+    btn.onclick=()=>{
+      const next=btn.dataset.jgPeriod==='year'?'year':'season';
+      if(jogadoresFilter.periodMode===next)return;
+      jogadoresFilter.periodMode=next;
+      render();
+    };
+  });
+  filterBar.querySelector('#jg-season')?.addEventListener('change',e=>{jogadoresFilter.season=e.target.value;render()});
+  filterBar.querySelector('#jg-year')?.addEventListener('change',e=>{jogadoresFilter.year=e.target.value;render()});
   bindCombo(filterBar,'jg_camp',campItems,v=>{jogadoresFilter.camp=v;if(v&&!matchClubOptions(v).some(c=>c.id===jogadoresFilter.club))jogadoresFilter.club='';render()},true);
   bindCombo(filterBar,'jg_club',clubOpts,v=>{jogadoresFilter.club=v;render()},true);
   filterBar.querySelector('#jg-pos').onchange=e=>{jogadoresFilter.pos=e.target.value;renderContent()};
   filterBar.querySelector('#jg-query').addEventListener('input',e=>{jogadoresFilter.query=e.target.value;renderContent()});
-  filterBar.querySelector('#jg-clear').onclick=()=>{jogadoresFilter={season:'current',camp:'',club:'',pos:'',query:''};render()};
+  filterBar.querySelector('#jg-clear').onclick=()=>{jogadoresFilter={periodMode:'season',season:'current',year:'current',camp:'',club:'',pos:'',query:''};render()};
 
   renderContent();
 }

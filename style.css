@@ -455,6 +455,9 @@ dialog:not([open]){display:none!important}
 .camp-player-dialog-photo .lineup-avatar{width:48px;height:48px;font-size:15px}
 .camp-player-dialog-table{max-height:52vh;overflow:auto}
 .camp-leader-filters input[type=text]{min-width:170px}
+.jg-period-slicer{display:grid;gap:7px;flex:none}
+.jg-slicer-label{color:var(--muted);font-size:13px;font-weight:550}
+.jg-period-slicer .lineup-mode-switch{min-height:42px;align-items:center}
 .goal-pair-header{display:grid;grid-template-columns:22px minmax(0,1fr) minmax(0,1fr);gap:8px;font-size:11.5px;font-weight:600;color:var(--muted);padding:0 2px 2px}
 .goal-pair-row{display:grid;grid-template-columns:22px minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:center}
 .goal-pair-slot{display:grid;grid-template-columns:28px 34px minmax(0,1fr);gap:5px;align-items:center;min-width:0}
@@ -483,6 +486,7 @@ td img.player-sticker{width:34px;height:34px;object-fit:contain;border-radius:0;
   .round-filter-group{min-width:100%}
   .lineup-mode-switch{width:100%}
   .lineup-mode-btn{flex:1}
+  .jg-period-slicer{width:100%}
 }
 .bulk-bar[hidden]{display:none}
 #delete-games-dialog{width:min(560px,92vw);max-height:90vh;overflow:auto}
