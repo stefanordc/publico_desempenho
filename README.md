@@ -66,3 +66,10 @@ Vínculo automático quando há um único candidato no clube: mesma camisa e nom
 
 ### Versão 75
 Em Jogos Realizados, a primeira coluna tem um checkbox por linha; o do cabeçalho seleciona apenas os jogos exibidos na página atual (até 50), que podem ser excluídos em massa. O checkbox ao lado de Ações, que marcava todos os jogos filtrados como adiados, foi removido. A página Danger (`/danger`) exclui todos os jogos (realizados, adiados e futuros) de um campeonato em uma temporada, após digitar EXCLUIR.
+
+### Versão 90
+No cadastro de campeonatos, foram adicionadas duas perguntas obrigatórias:
+1. **Formato da temporada**: Europeu (`2026/2027`) ou Latino (`2026`).
+2. **Busca de escalações**: todos os times ou somente clubes que possuírem elenco cadastrado. Quando marcado para buscar somente dos clubes com elenco cadastrado, clubes sem elenco não têm escalação buscada/exigida, clubes sem cadastro são salvos apenas com o nome encontrado, e para mandantes sem cadastro o estádio também é preenchido com o nome recebido sem buscar cadastro.
+
+Requer `migration_campeonato_temporada_escalacoes.sql` executado no SQL Editor do Supabase.
