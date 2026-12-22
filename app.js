@@ -3627,7 +3627,14 @@ async function syncStadiumClubsInDb(stadiumId,clubIds,wasEdit){
   const savedLinks=insRes.data||rowsPayload;
   data.estadio_clubes=[...(data.estadio_clubes||[]).filter(r=>r.estadio_id!==stadiumId),...savedLinks];
 }
-function roundClubIds(games,campId,round,gameDate,editId){const key=String(round??'').trim().toLowerCase(),year=String(gameDate??'').slice(0,4);if(!campId||!key||!year)return new Set();return new Set(games.filter(j=>j.id!==editId&&j.campeonato_id===campId&&j.data.slice(0,4)===year&&String(j.rodada).trim().toLowerCase()===key).flatMap(j=>[j.casa_id,j.fora_id]).filter(Boolean))}
+function roundClubIds(games,campId,round,gameDate,editId){
+  const key=String(round??'').trim().toLowerCase(),year=String(gameDate??'').slice(0,4);
+  if(!campId||!key||!year)return new Set();
+  const campObj=get('campeonatos',campId);
+  if(campSupportsPhases(campObj))return new Set();
+  const seasonKey=canonicalSeasonKey(seasonOf(gameDate,campObj));
+  return new Set(games.filter(j=>j.id!==editId&&j.campeonato_id===campId&&canonicalSeasonKey(gameSeason(j))===seasonKey&&String(j.rodada).trim().toLowerCase()===key).flatMap(j=>[j.casa_id,j.fora_id]).filter(Boolean));
+}
 function gameClubOptions(campId,excludeId,round,gameDate,editId){const blocked=roundClubIds(data.jogos,campId,round,gameDate,editId);return matchClubOptions(campId,excludeId).filter(x=>!blocked.has(x.id))}
 function bindPaste(root, state={get:()=>image,set:v=>{image=v}}, message=notify, {onManualChange=()=>{},asPlayerSticker=false,asLogoSticker=false}={}){
   const el=root.querySelector('.paste');
@@ -6145,19 +6152,22 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
       }
       const isClosedGatesSchemaErr=Boolean(gamePayload.portoes_fechados)&&(isMissingColumnError(e)||e.code==='PGRST204');
       const isNullPublicoSchemaErr=gamePayload.publico===null&&e.code==='23502'&&/publico/i.test(e.message||'');
+      const isTwoLegRoundTriggerErr=campSupportsPhases(get('campeonatos',gamePayload.campeonato_id))&&e.code==='23514'&&/j[aá] possui jogo cadastrado nesta rodada/i.test(e.message||'');
       const isUnregClubSchemaErr=(!gamePayload.casa_id||!gamePayload.fora_id)&&(e.code==='23502'||isMissingColumnError(e));
       const isAssistSchemaErr=(assistRows.length>0||goalEventRows.length>0)&&isMissingTableError(e);
       const msg=isClosedGatesSchemaErr
         ?'Execute o arquivo migration_portoes_fechados.sql no SQL Editor do Supabase antes de salvar partidas com portões fechados.'
         :isNullPublicoSchemaErr
           ?'Execute o arquivo migration_publico_opcional.sql no SQL Editor do Supabase antes de salvar partidas sem público informado.'
-          :isAssistSchemaErr
-            ?'Execute os arquivos migration_assistencias.sql e migration_gol_eventos.sql no SQL Editor do Supabase antes de salvar gols/assistências.'
-            :isUnregClubSchemaErr
-              ?'Execute o arquivo migration_formatos_clube_avulso.sql no SQL Editor do Supabase antes de salvar partidas com clube não cadastrado.'
-              :isMissingTableError(e)||e.code==='PGRST204'||/column .* does not exist|schema cache/i.test(e.message||'')
-                ?'Execute os arquivos de migração SQL no SQL Editor do Supabase antes de salvar partidas.'
-                :(e.message||'Não foi possível salvar a partida.');
+          :isTwoLegRoundTriggerErr
+            ?'Execute o arquivo migration_jogos_ida_volta_rodada.sql no SQL Editor do Supabase para permitir jogos de ida e volta na mesma rodada/fase.'
+            :isAssistSchemaErr
+              ?'Execute os arquivos migration_assistencias.sql e migration_gol_eventos.sql no SQL Editor do Supabase antes de salvar gols/assistências.'
+              :isUnregClubSchemaErr
+                ?'Execute o arquivo migration_formatos_clube_avulso.sql no SQL Editor do Supabase antes de salvar partidas com clube não cadastrado.'
+                :isMissingTableError(e)||e.code==='PGRST204'||/column .* does not exist|schema cache/i.test(e.message||'')
+                  ?'Execute os arquivos de migração SQL no SQL Editor do Supabase antes de salvar partidas.'
+                  :(e.message||'Não foi possível salvar a partida.');
       const bgErr={
         id:`bgerr-${++optimisticSeq}`,
         type:'game',
@@ -9667,11 +9677,15 @@ function renderGameForm(){
     if((casaId&&!matchClubOptions(v.campeonato_id,foraId||'').some(c=>c.id===casaId))||(foraId&&!matchClubOptions(v.campeonato_id,casaId||'').some(c=>c.id===foraId)))return fail('Os clubes cadastrados precisam ser compatíveis com o campeonato.');
     const blocked=roundClubIds(data.jogos,v.campeonato_id,v.rodada,v.data,activeEditId);
     if((casaId&&blocked.has(casaId))||(foraId&&blocked.has(foraId)))return fail('Um dos clubes já possui jogo cadastrado nesta rodada do campeonato.');
+    const gameSeasonKey=canonicalSeasonKey(seasonOf(v.data,campObjForSubmit));
+    const sameSide=(gId,gName,tId,tName)=>tId?gId===tId:(!gId&&normalizePlayerKey(gName)===normalizePlayerKey(tName));
     if(campObjForSubmit?.formato!=='misto'){
-      const gameSeasonKey=canonicalSeasonKey(seasonOf(v.data,campObjForSubmit));
-      const sameSide=(gId,gName,tId,tName)=>tId?gId===tId:(!gId&&normalizePlayerKey(gName)===normalizePlayerKey(tName));
       const dupInGames=(data.jogos||[]).find(j=>j.id!==activeEditId&&j.campeonato_id===v.campeonato_id&&canonicalSeasonKey(gameSeason(j))===gameSeasonKey&&sameSide(j.casa_id,j.casa_nome,casaId,casaNomeUnreg)&&sameSide(j.fora_id,j.fora_nome,foraId,foraNomeUnreg));
       if(dupInGames)return fail(`Já existe uma partida cadastrada entre ${casaLabelSubmit} (mandante) e ${foraLabelSubmit} (visitante) em ${name('campeonatos',v.campeonato_id)} na temporada ${gameSeasonKey} (Rodada ${dupInGames.rodada}). Repetição só é permitida em campeonatos mistos.`);
+    }else{
+      const rKeySubmit=roundKey(v.rodada);
+      const dupSameRound=(data.jogos||[]).find(j=>j.id!==activeEditId&&j.campeonato_id===v.campeonato_id&&canonicalSeasonKey(gameSeason(j))===gameSeasonKey&&roundKey(j.rodada)===rKeySubmit&&sameSide(j.casa_id,j.casa_nome,casaId,casaNomeUnreg)&&sameSide(j.fora_id,j.fora_nome,foraId,foraNomeUnreg));
+      if(dupSameRound)return fail(`Já existe uma partida cadastrada entre ${casaLabelSubmit} (mandante) e ${foraLabelSubmit} (visitante) em ${name('campeonatos',v.campeonato_id)} na temporada ${gameSeasonKey} (Rodada ${dupSameRound.rodada}).`);
     }
     if(v.gols_casa===''||v.gols_fora===''||!Number.isInteger(Number(v.gols_casa))||Number(v.gols_casa)<0||!Number.isInteger(Number(v.gols_fora))||Number(v.gols_fora)<0)return fail('Informe placares válidos (números inteiros maiores ou iguais a zero).');
     const closedGates=Boolean(v.portoes_fechados);
