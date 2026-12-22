@@ -6428,22 +6428,31 @@ function resolveBatchGamePrefill(item,queue){
   let existingGame=null, duplicateGame=null;
   const squadOnlyCamp=campOnlySquadLineups(campId);
   const hasMatchup=Boolean((casaId||casaNome)&&(foraId||foraNome)&&(squadOnlyCamp||casaId||foraId));
-  if(campId&&hasMatchup&&item.data){
-    const campObj=get('campeonatos',campId);
-    const seasonKey=canonicalSeasonKey(seasonOf(item.data,campObj));
-    const isMisto=campObj?.formato==='misto';
-    const rKey=roundKey(rodada);
+  if(hasMatchup&&item.data){
+    const filled=gamesWithLineupSet();
     const sameSide=(gId,gName,tId,tName)=>tId?gId===tId:(!gId&&normalizePlayerKey(gName)===normalizePlayerKey(tName));
-    const found=(data.jogos||[]).find(j=>
-      j.campeonato_id===campId
-      &&canonicalSeasonKey(gameSeason(j))===seasonKey
+    let found=(data.jogos||[]).find(j=>
+      (!campId||j.campeonato_id===campId)
+      &&j.data===item.data
       &&sameSide(j.casa_id,j.casa_nome,casaId,casaNome)
       &&sameSide(j.fora_id,j.fora_nome,foraId,foraNome)
-      &&(!isMisto||!rKey||roundKey(j.rodada)===rKey)
     );
+    if(!found&&campId){
+      const campObj=get('campeonatos',campId);
+      const seasonKey=canonicalSeasonKey(seasonOf(item.data,campObj));
+      const isMisto=campObj?.formato==='misto';
+      const rKey=roundKey(rodada);
+      found=(data.jogos||[]).find(j=>
+        j.campeonato_id===campId
+        &&canonicalSeasonKey(gameSeason(j))===seasonKey
+        &&sameSide(j.casa_id,j.casa_nome,casaId,casaNome)
+        &&sameSide(j.fora_id,j.fora_nome,foraId,foraNome)
+        &&(!isMisto||!rKey||roundKey(j.rodada)===rKey)
+      );
+    }
     if(found){
-      const filled=gamesWithLineupSet();
-      if(!filled.has(found.id)&&!found._pending)existingGame=found;
+      if(!campId)campId=found.campeonato_id||'';
+      if((!filled.has(found.id)||isGamePostponed(found,filled))&&!found._pending)existingGame=found;
       else duplicateGame=found;
     }
   }
@@ -6529,10 +6538,46 @@ function renderGameBatchProgress(container,q,{onJump,onEditSaved,onEditLast,onPr
   container.querySelector('[data-batch-discard]')?.addEventListener('click',onDiscard);
   container.querySelector('[data-batch-clear]')?.addEventListener('click',onClear);
 }
+function filterPendingBatchGames(games,{defaultCampId='',defaultRodada=''}={}){
+  const probeQueue={
+    lastCampId:defaultCampId||'',
+    lastRodada:defaultRodada||'',
+    clubAliases:{},
+    stadiumAliases:readStadiumAliases()
+  };
+  const pending=[];
+  const skippedAlreadyInserted=[];
+  for(const g of (games||[])){
+    const prefill=resolveBatchGamePrefill(g,probeQueue);
+    if(prefill.campeonato_id)probeQueue.lastCampId=prefill.campeonato_id;
+    if(prefill.duplicateGame){
+      skippedAlreadyInserted.push({game:g,existing:prefill.duplicateGame});
+    }else{
+      pending.push(g);
+    }
+  }
+  return {pending,skippedAlreadyInserted,inferredCampId:probeQueue.lastCampId};
+}
 function startLineupBatch(games,{defaultCampId='',defaultRodada='',returnToTab=null,extraNote=''}={}){
   if(!games?.length)return;
+  const {pending,skippedAlreadyInserted,inferredCampId}=filterPendingBatchGames(games,{defaultCampId,defaultRodada});
+  const skippedCount=skippedAlreadyInserted.length;
+  if(!pending.length){
+    const msg=games.length===1
+      ?'O jogo colado já foi inserido. Nenhum jogo pendente para exibir.'
+      :`Todos os ${games.length} jogos colados já foram inseridos. Nenhum jogo pendente para exibir.`;
+    notify(msg);
+    const statusEl=content.querySelector('[data-lineup-status]');
+    if(statusEl){
+      statusEl.textContent=msg;
+      statusEl.classList.remove('is-error');
+      statusEl.hidden=false;
+    }
+    window.scrollTo({top:0,behavior:'smooth'});
+    return;
+  }
   lineupBatchQueue={
-    items:games.map(g=>({
+    items:pending.map(g=>({
       id:`lbatch-${++lineupBatchSeq}`,
       data:g.data||'',
       casaRaw:g.casaRaw||'',
@@ -6545,7 +6590,7 @@ function startLineupBatch(games,{defaultCampId='',defaultRodada='',returnToTab=n
       savedLabel:''
     })),
     index:0,
-    lastCampId:defaultCampId||'',
+    lastCampId:defaultCampId||inferredCampId||'',
     lastRodada:defaultRodada||'',
     lastSavedItemId:null,
     lastSavedGameId:null,
@@ -6563,7 +6608,10 @@ function startLineupBatch(games,{defaultCampId='',defaultRodada='',returnToTab=n
   render();
   const total=lineupBatchQueue.items.length;
   const first=lineupBatchQueue.items[0];
-  notify(`Sequência iniciada com ${total} ${total===1?'jogo':'jogos'}! Preenchendo 1 de ${total}: ${first.casaRaw||'Casa'} x ${first.foraRaw||'Fora'}.${extraNote?' '+extraNote:''}`);
+  const skippedNote=skippedCount
+    ?` (${skippedCount} ${skippedCount===1?'jogo já inserido ignorado':'jogos já inseridos ignorados'})`
+    :'';
+  notify(`Sequência iniciada com ${total} ${total===1?'jogo':'jogos'}${skippedNote}! Preenchendo 1 de ${total}: ${first.casaRaw||'Casa'} x ${first.foraRaw||'Fora'}.${extraNote?' '+extraNote:''}`);
   window.scrollTo({top:0,behavior:'smooth'});
 }
 function saveGameWithLineup(gamePayload,lineupRows,goalRows,{assistRows=[],goalEventRows=[],futureGameId=null,returnToTab=null,batchItemId=null,editIdOverride=null}={}){
