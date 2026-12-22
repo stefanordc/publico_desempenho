@@ -33,7 +33,8 @@ alter table public.jogos
   alter column casa_id drop not null,
   alter column fora_id drop not null,
   alter column estadio_id drop not null,
-  alter column capacidade drop not null;
+  alter column capacidade drop not null,
+  alter column publico drop not null;
 
 -- Permite jogos onde ambos os clubes possam não estar cadastrados no modo com_elenco
 alter table public.jogos
@@ -64,7 +65,7 @@ begin
       coalesce(
         ocupacao_manual,
         case
-          when capacidade is not null and capacidade > 0
+          when publico is not null and capacidade is not null and capacidade > 0
             then round(publico::numeric * 100 / capacidade::numeric, 2)
           else null
         end

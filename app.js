@@ -4169,8 +4169,8 @@ async function syncStadiumCapacity(stadiumId){
 function openOccupancyDialog(gameId){
   const game=get('jogos',gameId);
   if(!game)return;
-  const automatic=game.capacidade?game.publico*100/game.capacidade:null;
-  const calcText=automatic===null?'Taxa calculada: — (estádio sem capacidade cadastrada)':`Taxa calculada: ${pct(automatic)} (${fmt(game.publico)} / ${fmt(game.capacidade)})`;
+  const automatic=(game.capacidade&&game.publico!=null)?Number(game.publico)*100/Number(game.capacidade):null;
+  const calcText=automatic===null?(game.publico==null?'Taxa calculada: — (público não informado)':'Taxa calculada: — (estádio sem capacidade cadastrada)'):`Taxa calculada: ${pct(automatic)} (${fmt(game.publico)} / ${fmt(game.capacidade)})`;
   const dialog=document.createElement('dialog');
   dialog.innerHTML=`<h2>Editar taxa de ocupação</h2><p>${esc(describe(game))}</p><p>${calcText}</p><form><label>Taxa manual (%)<input name="taxa" type="number" min="0" max="99999.99" step="0.01" required value="${esc(game.ocupacao_manual??game.ocupacao??'')}"></label><div class="actions"><button type="submit">Salvar</button>${game.ocupacao_manual!=null?'<button type="button" class="secondary" data-auto>Voltar ao automático</button>':''}<button type="button" class="secondary" data-close>Cancelar</button></div></form>`;
   document.body.append(dialog);
@@ -5803,7 +5803,7 @@ function filters({round=false,club=false,lineup=false,attendance=false,metric=fa
   const roundHtml=round?(roundNav
     ?`<div class="round-filter-group"><label>Rodada<div class="round-nav-row"><button type="button" class="secondary round-nav-btn" id="round-prev" ${canPrev?'':'disabled'} title="Voltar para a rodada anterior">← Anterior</button>${roundSelectHtml}<button type="button" class="secondary round-nav-btn" id="round-next" ${canNext?'':'disabled'} title="Avançar para a próxima rodada">Próxima →</button></div></label></div>`
     :`<label>Rodada${roundSelectHtml}</label>`):'';
-  div.innerHTML=combo('Campeonato','camp',campItems,campValue,!campRequired)+`<label>Ano<select id="year"><option value="">Todos</option>${years.map(y=>`<option ${filter.year===y?'selected':''}>${y}</option>`).join('')}</select></label>`+roundHtml+(club?combo('Clube','club',clubOptions,filter.club,true):'')+(lineup?`<label>Escalação<select id="lineup"><option value="with" ${lineupMode==='with'?'selected':''}>Com escalação</option><option value="without" ${lineupMode==='without'?'selected':''}>Sem escalação</option><option value="all" ${lineupMode==='all'?'selected':''}>Todos</option></select></label>`:'')+(attendance?`<label>Público<select id="attendance-filter"><option value="all" ${attendanceMode==='all'?'selected':''}>Todos</option><option value="zero" ${attendanceMode==='zero'?'selected':''}>Sem público (0)</option><option value="with" ${attendanceMode==='with'?'selected':''}>Com público (&gt; 0)</option></select></label>`:'')+(metric?`<label>Indicador do gráfico<select id="metric">${Object.entries(metricOptions).map(([k,v])=>`<option value="${k}" ${filter.metric===k?'selected':''}>${v}</option>`).join('')}</select></label>`:'')+'<button class="secondary" type="button" id="clearfilters">Limpar filtros</button>';
+  div.innerHTML=combo('Campeonato','camp',campItems,campValue,!campRequired)+`<label>Ano<select id="year"><option value="">Todos</option>${years.map(y=>`<option ${filter.year===y?'selected':''}>${y}</option>`).join('')}</select></label>`+roundHtml+(club?combo('Clube','club',clubOptions,filter.club,true):'')+(lineup?`<label>Escalação<select id="lineup"><option value="with" ${lineupMode==='with'?'selected':''}>Com escalação</option><option value="without" ${lineupMode==='without'?'selected':''}>Sem escalação</option><option value="all" ${lineupMode==='all'?'selected':''}>Todos</option></select></label>`:'')+(attendance?`<label>Público<select id="attendance-filter"><option value="all" ${attendanceMode==='all'?'selected':''}>Todos</option><option value="zero" ${attendanceMode==='zero'?'selected':''}>Sem público (0 ou vazio)</option><option value="with" ${attendanceMode==='with'?'selected':''}>Com público (&gt; 0)</option></select></label>`:'')+(metric?`<label>Indicador do gráfico<select id="metric">${Object.entries(metricOptions).map(([k,v])=>`<option value="${k}" ${filter.metric===k?'selected':''}>${v}</option>`).join('')}</select></label>`:'')+'<button class="secondary" type="button" id="clearfilters">Limpar filtros</button>';
   content.append(div);
   const campCombo=bindCombo(div,'camp',campItems,v=>{
     if(onCampChange){onCampChange(v);return}
@@ -6014,7 +6014,7 @@ async function openRecentGameForEdit(rawGameId,{triggerBtn=null,batchItemIndex=n
 }
 function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,assistRows=[],goalEventRows=[],futureGameId=null}){
   const wasEdit=Boolean(editId);
-  const ocupacao=gamePayload.capacidade?(Number(gamePayload.publico)*100/Number(gamePayload.capacidade)):null;
+  const ocupacao=(gamePayload.capacidade&&gamePayload.publico!=null)?(Number(gamePayload.publico)*100/Number(gamePayload.capacidade)):null;
   const vencedor_id=Number(gamePayload.gols_casa)>Number(gamePayload.gols_fora)
     ? (gamePayload.casa_id||null)
     : Number(gamePayload.gols_fora)>Number(gamePayload.gols_casa)
@@ -6141,17 +6141,20 @@ function enqueueBackgroundGameSave({editId=null,gamePayload,lineupRows,goalRows,
         }
       }
       const isClosedGatesSchemaErr=Boolean(gamePayload.portoes_fechados)&&(isMissingColumnError(e)||e.code==='PGRST204');
+      const isNullPublicoSchemaErr=gamePayload.publico===null&&e.code==='23502'&&/publico/i.test(e.message||'');
       const isUnregClubSchemaErr=(!gamePayload.casa_id||!gamePayload.fora_id)&&(e.code==='23502'||isMissingColumnError(e));
       const isAssistSchemaErr=(assistRows.length>0||goalEventRows.length>0)&&isMissingTableError(e);
       const msg=isClosedGatesSchemaErr
         ?'Execute o arquivo migration_portoes_fechados.sql no SQL Editor do Supabase antes de salvar partidas com portões fechados.'
-        :isAssistSchemaErr
-          ?'Execute os arquivos migration_assistencias.sql e migration_gol_eventos.sql no SQL Editor do Supabase antes de salvar gols/assistências.'
-          :isUnregClubSchemaErr
-            ?'Execute o arquivo migration_formatos_clube_avulso.sql no SQL Editor do Supabase antes de salvar partidas com clube não cadastrado.'
-            :isMissingTableError(e)||e.code==='PGRST204'||/column .* does not exist|schema cache/i.test(e.message||'')
-              ?'Execute os arquivos de migração SQL no SQL Editor do Supabase antes de salvar partidas.'
-              :(e.message||'Não foi possível salvar a partida.');
+        :isNullPublicoSchemaErr
+          ?'Execute o arquivo migration_publico_opcional.sql no SQL Editor do Supabase antes de salvar partidas sem público informado.'
+          :isAssistSchemaErr
+            ?'Execute os arquivos migration_assistencias.sql e migration_gol_eventos.sql no SQL Editor do Supabase antes de salvar gols/assistências.'
+            :isUnregClubSchemaErr
+              ?'Execute o arquivo migration_formatos_clube_avulso.sql no SQL Editor do Supabase antes de salvar partidas com clube não cadastrado.'
+              :isMissingTableError(e)||e.code==='PGRST204'||/column .* does not exist|schema cache/i.test(e.message||'')
+                ?'Execute os arquivos de migração SQL no SQL Editor do Supabase antes de salvar partidas.'
+                :(e.message||'Não foi possível salvar a partida.');
       const bgErr={
         id:`bgerr-${++optimisticSeq}`,
         type:'game',
@@ -7375,7 +7378,7 @@ function renderGameForm(){
         ${field('Gols fora','gols_fora',x.gols_fora??'','number','min="0" step="1"')}
         ${combo('Fora','fora_id',gameClubOptions(x.campeonato_id,x.casa_id,x.rodada,x.data,activeEditId),x.fora_id)}
         <div class="stadium-field"><button type="button" class="stadium-add" data-new-stadium>+ Cadastrar</button>${combo('Estádio','estadio_id',options('estadios'),x.estadio_id)}<small class="pasted-stadium-hint" data-pasted-stadium-hint hidden></small></div>
-        ${field('Público','publico',x.portoes_fechados?'0':(x.publico==null?'':fmt(x.publico)),'text','inputmode="numeric" autocomplete="off" placeholder="0" pattern="[0-9.]+"')}
+        ${field('Público','publico',x.portoes_fechados?'0':(x.publico==null?'':fmt(x.publico)),'text','inputmode="numeric" autocomplete="off" placeholder="Opcional" pattern="[0-9.]+"',false)}
         <label class="closed-gates-check" style="display:inline-flex;align-items:center;gap:8px;min-height:42px;white-space:nowrap;cursor:pointer" title="Partida sem entrada de torcedores (não entra na taxa de ocupação média)"><input type="checkbox" name="portoes_fechados" style="width:16px;height:16px;min-height:0;padding:0;margin:0;flex-shrink:0" ${x.portoes_fechados?'checked':''}><span>Portões fechados</span></label>
       </div>
       <div class="positions-row" id="positions-row">
@@ -9669,7 +9672,10 @@ function renderGameForm(){
     }
     if(v.gols_casa===''||v.gols_fora===''||!Number.isInteger(Number(v.gols_casa))||Number(v.gols_casa)<0||!Number.isInteger(Number(v.gols_fora))||Number(v.gols_fora)<0)return fail('Informe placares válidos (números inteiros maiores ou iguais a zero).');
     const closedGates=Boolean(v.portoes_fechados);
-    if(!closedGates&&(v.publico===''||!Number.isInteger(Number(v.publico))||Number(v.publico)<0||Number(v.publico)>2147483647))return fail('Informe um público válido.');
+    const rawPublico=String(v.publico??'').trim();
+    const hasPublico=!closedGates&&rawPublico!=='';
+    if(hasPublico&&(!Number.isInteger(Number(rawPublico))||Number(rawPublico)<0||Number(rawPublico)>2147483647))return fail('Informe um público válido.');
+    const publicoVal=closedGates?0:(hasPublico?Number(rawPublico):null);
     const cap=estadioId?capacity(v):null;
     if(estadioId&&!cap)return fail('Estádio sem capacidade válida.');
 
@@ -9812,7 +9818,7 @@ function renderGameForm(){
       estadio_id:estadioId,
       gols_casa:golsCasa,
       gols_fora:golsFora,
-      publico:closedGates?0:Number(v.publico),
+      publico:publicoVal,
       capacidade:cap,
       posicao_casa:posCasa,
       posicao_fora:posFora,
@@ -9840,7 +9846,7 @@ function renderGameForm(){
     const hasClosedGatesCol=data.jogos.some(j=>Object.prototype.hasOwnProperty.call(j,'portoes_fechados'))||closedGates;
     if(hasClosedGatesCol)gamePayload.portoes_fechados=closedGates;
     const saveOpts={assistRows,goalEventRows,futureGameId:activeFutureGameId,returnToTab,batchItemId:isBatchMode?activeBatchItem.id:null,editIdOverride:activeEditId};
-    if(!closedGates&&cap&&gamePayload.publico>cap&&(activeEditId?get('jogos',activeEditId)?.ocupacao_manual:null)==null){
+    if(!closedGates&&cap&&gamePayload.publico!=null&&gamePayload.publico>cap&&(activeEditId?get('jogos',activeEditId)?.ocupacao_manual:null)==null){
       $('#warning-text').textContent=`A ocupação calculada é ${pct(gamePayload.publico*100/cap)}. Deseja salvar mesmo assim?`;
       const dialog=$('#warning');
       $('#cancel-warning').onclick=()=>dialog.close();
@@ -10114,8 +10120,8 @@ function renderGameList(){
     const foraCell=j.fora_id?esc(name('clubes',j.fora_id)):`<span class="unreg-club" title="Clube não cadastrado">${esc(gameClubName(j,'fora'))}</span>`;
     const closedGates=isClosedGatesGame(j);
     const publicoCell=closedGates
-      ?`${fmt(j.publico)} <span class="closed-gates-tag" title="Partida com portões fechados (não contabilizada na taxa de ocupação média)">Portões fechados</span>`
-      :fmt(j.publico);
+      ?`${fmt(j.publico??0)} <span class="closed-gates-tag" title="Partida com portões fechados (não contabilizada na taxa de ocupação média)">Portões fechados</span>`
+      :(j.publico==null?'—':fmt(j.publico));
     const ocupacaoCell=closedGates
       ?'<span class="muted-tag" title="Partida com portões fechados — não contabilizada na taxa de ocupação média">Portões fechados</span>'
       :j.ocupacao==null
@@ -10310,16 +10316,19 @@ function clubCards(){
   renderClubGrid();
 }
 function clubTotals(clubId,games){
-  const t={jogos:games.length,v:0,e:0,d:0,gf:0,ga:0,cs:0,cg:0,publico:0,mandos:0};
+  const t={jogos:games.length,v:0,e:0,d:0,gf:0,ga:0,cs:0,cg:0,publico:0,mandos:0,attMandos:0};
   for(const j of games){
     const home=j.casa_id===clubId,gf=Number(home?j.gols_casa:j.gols_fora),ga=Number(home?j.gols_fora:j.gols_casa);
     t.gf+=gf;t.ga+=ga;t.cs+=Number(ga===0);t.cg+=Number(gf===0);
     if(gf>ga)t.v++;else if(gf===ga)t.e++;else t.d++;
-    if(home){t.mandos++;t.publico+=Number(j.publico)}
+    if(home){
+      t.mandos++;
+      if(j.publico!=null&&Number.isFinite(Number(j.publico))){t.attMandos++;t.publico+=Number(j.publico)}
+    }
   }
   t.aprov=t.jogos?(3*t.v+t.e)*100/(3*t.jogos):null;
   t.winPct=t.jogos?t.v*100/t.jogos:null;
-  t.media=t.mandos?t.publico/t.mandos:null;
+  t.media=t.attMandos?t.publico/t.attMandos:null;
   return t;
 }
 function clubDetail(){
@@ -11044,8 +11053,8 @@ function renderCampStandingsTab(campObj){
       <td class="col-left">${homeCell}</td>
       <td><strong>${fmt(j.gols_casa)} x ${fmt(j.gols_fora)}</strong></td>
       <td class="col-left">${awayCell}</td>
-      <td class="col-left">${esc(name('estadios',j.estadio_id))}</td>
-      <td>${isClosedGatesGame(j)?'<span class="muted-tag" title="Público: 0 (Portões fechados)">Portões fechados</span>':fmt(j.publico)}</td>
+      <td class="col-left">${esc(gameStadiumName(j))}</td>
+      <td>${isClosedGatesGame(j)?'<span class="muted-tag" title="Público: 0 (Portões fechados)">Portões fechados</span>':(j.publico==null?'—':fmt(j.publico))}</td>
     </tr>`;
   }).join('');
 
@@ -11890,15 +11899,18 @@ function jogadoresPage(){
 const metricNames={jogos:'Jogos',media:'Média público',total:'Público total',max:'Maior público',min:'Menor público',ocup:'Média tx. ocupação'};
 const campMetricNames={media:'Média de público',total:'Público total',ocup:'Taxa de ocupação média',max:'Maior público',min:'Menor público'};
 function stats(js){
-  if(!js.length)return {jogos:0,media:0,total:0,max:0,min:0,ocup:null,ocupCount:0};
-  const total=js.reduce((s,j)=>s+j.publico,0),max=js.reduce((a,b)=>a.publico>=b.publico?a:b),min=js.reduce((a,b)=>a.publico<=b.publico?a:b);
+  if(!js.length)return {jogos:0,attCount:0,media:null,total:0,max:null,min:null,ocup:null,ocupCount:0,maxJ:null,minJ:null};
+  const attGames=js.filter(j=>j.publico!=null&&Number.isFinite(Number(j.publico)));
+  const total=attGames.reduce((s,j)=>s+Number(j.publico),0);
+  const max=attGames.length?attGames.reduce((a,b)=>Number(a.publico)>=Number(b.publico)?a:b):null;
+  const min=attGames.length?attGames.reduce((a,b)=>Number(a.publico)<=Number(b.publico)?a:b):null;
   const ocupGames=js.filter(j=>!isClosedGatesGame(j)&&j.ocupacao!=null&&Number.isFinite(Number(j.ocupacao)));
   const ocup=ocupGames.length?ocupGames.reduce((s,j)=>s+Number(j.ocupacao),0)/ocupGames.length:null;
-  return {jogos:js.length,media:total/js.length,total,max:max.publico,min:min.publico,ocup,ocupCount:ocupGames.length,maxJ:max,minJ:min};
+  return {jogos:js.length,attCount:attGames.length,media:attGames.length?total/attGames.length:null,total,max:max?Number(max.publico):null,min:min?Number(min.publico):null,ocup,ocupCount:ocupGames.length,maxJ:max,minJ:min};
 }
 function describe(j){return j?`${gameClubName(j,'casa')} ${j.gols_casa} x ${j.gols_fora} ${gameClubName(j,'fora')} · ${date(j.data)} · ${name('campeonatos',j.campeonato_id)}`:''}
 function shortMatch(j){return j?`${gameClubName(j,'casa')} ${j.gols_casa}x${j.gols_fora} ${gameClubName(j,'fora')}`:''}
-function statCells(s){return [fmt(s.jogos),fmt(s.media),fmt(s.total),`<span title="${esc(describe(s.maxJ))}">${fmt(s.max)}</span>`,`<span title="${esc(describe(s.minJ))}">${fmt(s.min)}</span>`,s.ocupCount?pct(s.ocup):'—']}
+function statCells(s){return [fmt(s.jogos),s.attCount?fmt(s.media):'—',s.attCount?fmt(s.total):'—',s.attCount?`<span title="${esc(describe(s.maxJ))}">${fmt(s.max)}</span>`:'—',s.attCount?`<span title="${esc(describe(s.minJ))}">${fmt(s.min)}</span>`:'—',s.ocupCount?pct(s.ocup):'—']}
 function group(js,key){let m=new Map();for(const j of js){const k=key(j);if(!m.has(k))m.set(k,[]);m.get(k).push(j)}return m}
 function sortTableRows(rows,columns,sort){
   const firstSortable=columns.find(c=>c.sortable!==false)||columns[0];
@@ -12007,7 +12019,7 @@ function analise(){
     let js=filtered();
     if(filter.club)js=js.filter(j=>j.casa_id===filter.club);
     const s=stats(js);
-    metrics([['Jogos',fmt(s.jogos)],['Média público',js.length?fmt(s.media):'—'],['Público total',fmt(s.total)],['Média ocupação',s.ocupCount?pct(s.ocup):'—']]);
+    metrics([['Jogos',fmt(s.jogos)],['Média público',s.attCount?fmt(s.media):'—'],['Público total',fmt(s.total)],['Média ocupação',s.ocupCount?pct(s.ocup):'—']]);
     const clubCols=[
       {key:'nome',label:'Clube',type:'string',defaultDir:'asc'},
       {key:'jogos',label:'Jogos',type:'number',defaultDir:'desc'},
@@ -12047,7 +12059,7 @@ function analise(){
     if(!campMetricNames[filter.metric])filter.metric='media';
     filters({club:false,metric:true,metricOptions:campMetricNames});
     const js=filtered(),s=stats(js);
-    metrics([['Jogos',fmt(s.jogos)],['Média de público',js.length?fmt(s.media):'—'],['Público total',fmt(s.total)],['Taxa de ocupação média',s.ocupCount?pct(s.ocup):'—']]);
+    metrics([['Jogos',fmt(s.jogos)],['Média de público',s.attCount?fmt(s.media):'—'],['Público total',fmt(s.total)],['Taxa de ocupação média',s.ocupCount?pct(s.ocup):'—']]);
     const campCols=[
       {key:'nome',label:'Campeonato',type:'string',defaultDir:'asc'},
       {key:'media',label:'Média de público',type:'number',defaultDir:'desc'},
@@ -12064,11 +12076,11 @@ function analise(){
         values:{nome:campName,media:st.media,total:st.total,ocup:st.ocup,max:st.max,min:st.min},
         cells:[
           img(get('campeonatos',id))+esc(campName),
-          fmt(st.media),
-          fmt(st.total),
+          st.attCount?fmt(st.media):'—',
+          st.attCount?fmt(st.total):'—',
           st.ocupCount?pct(st.ocup):'—',
-          `<span title="${esc(describe(st.maxJ))}">${fmt(st.max)}</span>`,
-          `<span title="${esc(describe(st.minJ))}">${fmt(st.min)}</span>`
+          st.attCount?`<span title="${esc(describe(st.maxJ))}">${fmt(st.max)}</span>`:'—',
+          st.attCount?`<span title="${esc(describe(st.minJ))}">${fmt(st.min)}</span>`:'—'
         ]
       };
     });
@@ -12135,11 +12147,11 @@ function analise(){
   const s=stats(js);
   metrics([
     ['Jogos',fmt(s.jogos),{sub:`${fmt(roundData.length)} ${roundData.length===1?'rodada':'rodadas'}`}],
-    ['Média de público',js.length?fmt(s.media):'—'],
+    ['Média de público',s.attCount?fmt(s.media):'—'],
     ['Público total',fmt(s.total)],
     ['Taxa de ocupação média',s.ocupCount?pct(s.ocup):'—'],
-    ['Maior público',js.length?fmt(s.max):'—',js.length?{sub:shortMatch(s.maxJ),title:describe(s.maxJ)}:null],
-    ['Menor público',js.length?fmt(s.min):'—',js.length?{sub:shortMatch(s.minJ),title:describe(s.minJ)}:null]
+    ['Maior público',s.attCount?fmt(s.max):'—',s.attCount?{sub:shortMatch(s.maxJ),title:describe(s.maxJ)}:null],
+    ['Menor público',s.attCount?fmt(s.min):'—',s.attCount?{sub:shortMatch(s.minJ),title:describe(s.minJ)}:null]
   ]);
   const roundCharts=[
     ['media','Média de público por rodada'],
@@ -12173,11 +12185,11 @@ function analise(){
     cells:[
       esc(rodada),
       fmt(st.jogos),
-      fmt(st.media),
-      fmt(st.total),
+      st.attCount?fmt(st.media):'—',
+      st.attCount?fmt(st.total):'—',
       st.ocupCount?pct(st.ocup):'—',
-      `<span title="${esc(describe(st.maxJ))}">${fmt(st.max)}</span>`,
-      `<span title="${esc(describe(st.minJ))}">${fmt(st.min)}</span>`
+      st.attCount?`<span title="${esc(describe(st.maxJ))}">${fmt(st.max)}</span>`:'—',
+      st.attCount?`<span title="${esc(describe(st.minJ))}">${fmt(st.min)}</span>`:'—'
     ]
   }));
   const renderRoundTable=()=>{
@@ -12211,4 +12223,4 @@ function desempenho(){
   };
   renderPerfTable();
 }
-function home(){content.innerHTML='';const active=realizedGames();let s=stats(active);metrics([['Partidas',fmt(s.jogos)],['Clubes',fmt(data.clubes.length)],['Campeonatos',fmt(data.campeonatos.length)],['Estádios',fmt(data.estadios.length)],['Público total',fmt(s.total)],['Média ocupação',s.ocupCount?pct(s.ocup):'—']]);const p=panel('<h2>Seu espaço de análise</h2><p>Cadastre campeonatos, clubes e estádios antes de registrar partidas. Os indicadores são calculados apenas com seus registros reais.</p><div class="actions"><button data-go="cadastros">Cadastrar dados</button><button class="secondary" data-go="jogos">Registrar partida</button></div>');p.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>navigate(b.dataset.go));let points=[...group(active,j=>j.data.slice(0,7))].sort(([a],[b])=>a.localeCompare(b)).map(([label,arr])=>({label:label.slice(5)+'/'+label.slice(0,4),value:stats(arr).media}));chart(points,'Evolução mensal do público','media')}
+function home(){content.innerHTML='';const active=realizedGames();let s=stats(active);metrics([['Partidas',fmt(s.jogos)],['Clubes',fmt(data.clubes.length)],['Campeonatos',fmt(data.campeonatos.length)],['Estádios',fmt(data.estadios.length)],['Público total',fmt(s.total)],['Média ocupação',s.ocupCount?pct(s.ocup):'—']]);const p=panel('<h2>Seu espaço de análise</h2><p>Cadastre campeonatos, clubes e estádios antes de registrar partidas. Os indicadores são calculados apenas com seus registros reais.</p><div class="actions"><button data-go="cadastros">Cadastrar dados</button><button class="secondary" data-go="jogos">Registrar partida</button></div>');p.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>navigate(b.dataset.go));let points=[...group(active,j=>j.data.slice(0,7))].sort(([a],[b])=>a.localeCompare(b)).map(([label,arr])=>({label:label.slice(5)+'/'+label.slice(0,4),value:stats(arr).media})).filter(pt=>pt.value!=null);chart(points,'Evolução mensal do público','media')}
