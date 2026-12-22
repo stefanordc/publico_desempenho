@@ -1806,11 +1806,14 @@ function getOverdueGames(today=todayIso()){
     if(!j||j._pending||!j.data||j.data>=today)continue;
     if(isGamePostponed(j,filled))continue;
     const missingLineup=!filled.has(j.id);
-    const missingAttendance=!isClosedGatesGame(j)&&(Number(j.publico)||0)===0;
+    const hasUnregisteredOrNoSquadClub=!sideRequiresLineup(j.campeonato_id,j.casa_id)||!sideRequiresLineup(j.campeonato_id,j.fora_id);
+    const attendanceEmpty=j.publico==null;
+    const attendanceZero=!attendanceEmpty&&Number(j.publico)===0;
+    const missingAttendance=!isClosedGatesGame(j)&&!hasUnregisteredOrNoSquadClub&&(attendanceEmpty||attendanceZero);
     if(!missingLineup&&!missingAttendance)continue;
     const reasons=[];
     if(missingLineup)reasons.push('Sem escalação');
-    if(missingAttendance)reasons.push('Sem público (0)');
+    if(missingAttendance)reasons.push(attendanceEmpty?'Sem público':'Sem público (0)');
     out.push({
       kind:'realized',
       key:j.id,
