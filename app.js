@@ -6542,21 +6542,112 @@ function matchPastedRoundToCamp(rodadaRaw,campId='',isoDate=''){
 
   return base;
 }
+function isPhaseLikeRoundRaw(rodadaRaw){
+  const n=normalizeText(rodadaRaw);
+  if(!n)return false;
+  return /\b(eliminatoria|fase|grupo|oitavas|quartas|semi[\s-]*fina|final|play[\s-]*off|1\/8|1\/4|1\/2|1\/16|1\/32)\b/.test(n);
+}
+function inferCampForClubs(homeId,awayId,{rodadaRaw='',baseCampId=''}={}){
+  const homeObj=homeId?get('clubes',homeId):null;
+  const awayObj=awayId?get('clubes',awayId):null;
+  if(!homeObj&&!awayObj)return '';
+  const allCamps=data.campeonatos||[];
+  const compatible=allCamps.filter(c=>
+    (!homeObj||clubMatchesCampCountry(homeObj,c))
+    &&(!awayObj||clubMatchesCampCountry(awayObj,c))
+  );
+  if(!compatible.length)return '';
+  if(compatible.length===1)return compatible[0].id;
+  const diffCountry=Boolean(homeObj?.pais&&awayObj?.pais&&normalizeText(homeObj.pais)!==normalizeText(awayObj.pais));
+  const phaseHint=isPhaseLikeRoundRaw(rodadaRaw);
+  if(phaseHint){
+    const phaseCamps=compatible.filter(c=>campSupportsPhases(c));
+    if(phaseCamps.length===1)return phaseCamps[0].id;
+  }
+  if(!diffCountry&&homeObj?.pais){
+    const sameCountry=compatible.filter(c=>normalizeText(c.pais)===normalizeText(homeObj.pais));
+    if(sameCountry.length===1&&!phaseHint)return sameCountry[0].id;
+  }
+  if(baseCampId&&compatible.some(c=>c.id===baseCampId))return baseCampId;
+  return '';
+}
 function resolveBatchGamePrefill(item,queue){
   const pins=readPins();
-  const baseCampId=queue?.lastCampId||pins.campeonato_id||'';
-  const campObjBase=baseCampId?get('campeonatos',baseCampId):null;
+  let baseCampId=queue?.lastCampId||pins.campeonato_id||'';
+  let campObjBase=baseCampId?get('campeonatos',baseCampId):null;
   const allClubs=options('clubes');
-  const preferredClubs=baseCampId?matchClubOptions(baseCampId):allClubs;
-  const fallbackClubs=baseCampId&&preferredClubs.length?preferredClubs:allClubs;
-  const homeClub=matchBatchClubName([item.casaRaw,item.parsed?.sides?.casa?.clubName],preferredClubs,fallbackClubs,queue?.clubAliases,{camp:campObjBase});
-  const awayClub=matchBatchClubName(
+  let preferredClubs=baseCampId?matchClubOptions(baseCampId):allClubs;
+  let fallbackClubs=baseCampId&&preferredClubs.length?preferredClubs:allClubs;
+  let homeClub=matchBatchClubName([item.casaRaw,item.parsed?.sides?.casa?.clubName],preferredClubs,fallbackClubs,queue?.clubAliases,{camp:campObjBase});
+  let awayClub=matchBatchClubName(
     [item.foraRaw,item.parsed?.sides?.fora?.clubName],
     preferredClubs.filter(c=>c.id!==homeClub?.id),
     fallbackClubs.filter(c=>c.id!==homeClub?.id),
     queue?.clubAliases,
     {camp:campObjBase}
   );
+  // Se o campeonato base (ex.: "Brasileiro" fixado) não contém um dos clubes ou não aceita fase de mata-mata,
+  // tenta identificar o clube no cadastro geral e reajustar o campeonato (ex.: Mirassol x LDU -> Copa Libertadores).
+  if(campObjBase&&(!homeClub||!awayClub||(isPhaseLikeRoundRaw(item.rodadaRaw)&&!campSupportsPhases(campObjBase)))){
+    const altHome=homeClub||matchBatchClubName([item.casaRaw,item.parsed?.sides?.casa?.clubName],allClubs,allClubs,queue?.clubAliases,{});
+    const altAway=awayClub||matchBatchClubName(
+      [item.foraRaw,item.parsed?.sides?.fora?.clubName],
+      allClubs.filter(c=>c.id!==altHome?.id),
+      allClubs.filter(c=>c.id!==altHome?.id),
+      queue?.clubAliases,
+      {}
+    );
+    const homeMismatch=Boolean(altHome&&!clubMatchesCampCountry(get('clubes',altHome.id),campObjBase));
+    const awayMismatch=Boolean(altAway&&!clubMatchesCampCountry(get('clubes',altAway.id),campObjBase));
+    const phaseMismatch=Boolean(isPhaseLikeRoundRaw(item.rodadaRaw)&&!campSupportsPhases(campObjBase));
+    if(homeMismatch||awayMismatch||phaseMismatch){
+      let nextCampId='';
+      const altHomeKey=gameSideKey({casa_id:altHome?.id||null,casa_nome:altHome?'':String(item.casaRaw||item.parsed?.sides?.casa?.clubName||'').trim()},'casa');
+      const altAwayKey=gameSideKey({fora_id:altAway?.id||null,fora_nome:altAway?'':String(item.foraRaw||item.parsed?.sides?.fora?.clubName||'').trim()},'fora');
+      if(altHomeKey&&altAwayKey){
+        const futCands=(data.jogos_futuros||[]).filter(jf=>gameSideKey(jf,'casa')===altHomeKey&&gameSideKey(jf,'fora')===altAwayKey&&jf.campeonato_id!==baseCampId);
+        const futCamps=[...new Set(futCands.map(jf=>jf.campeonato_id).filter(Boolean))];
+        if(futCamps.length===1)nextCampId=futCamps[0];
+      }
+      if(!nextCampId&&item.data&&(altHome||altAway)){
+        const altCasaNome=altHome?'':String(item.casaRaw||item.parsed?.sides?.casa?.clubName||'').trim();
+        const altForaNome=altAway?'':String(item.foraRaw||item.parsed?.sides?.fora?.clubName||'').trim();
+        const sameS=(gId,gName,tId,tName)=>{
+          if(gId&&tId)return gId===tId;
+          return samePastedClubName(gId?name('clubes',gId):gName,tId?name('clubes',tId):tName);
+        };
+        const exHit=(data.jogos||[]).find(j=>
+          j.campeonato_id!==baseCampId
+          &&isoDateDiffDays(j.data,item.data)<=3
+          &&sameS(j.casa_id,j.casa_nome,altHome?.id||'',altCasaNome)
+          &&sameS(j.fora_id,j.fora_nome,altAway?.id||'',altForaNome)
+        );
+        if(exHit?.campeonato_id)nextCampId=exHit.campeonato_id;
+      }
+      if(!nextCampId){
+        nextCampId=inferCampForClubs(altHome?.id||'',altAway?.id||'',{rodadaRaw:item.rodadaRaw});
+      }
+      if(nextCampId&&nextCampId!==baseCampId){
+        baseCampId=nextCampId;
+        campObjBase=get('campeonatos',nextCampId);
+        preferredClubs=matchClubOptions(baseCampId);
+        fallbackClubs=preferredClubs.length?preferredClubs:allClubs;
+        homeClub=matchBatchClubName([item.casaRaw,item.parsed?.sides?.casa?.clubName],preferredClubs,fallbackClubs,queue?.clubAliases,{camp:campObjBase});
+        awayClub=matchBatchClubName(
+          [item.foraRaw,item.parsed?.sides?.fora?.clubName],
+          preferredClubs.filter(c=>c.id!==homeClub?.id),
+          fallbackClubs.filter(c=>c.id!==homeClub?.id),
+          queue?.clubAliases,
+          {camp:campObjBase}
+        );
+      }else if(homeMismatch||awayMismatch){
+        baseCampId='';
+        campObjBase=null;
+        homeClub=altHome;
+        awayClub=altAway;
+      }
+    }
+  }
   const casaId=homeClub?.id||'';
   const foraId=awayClub?.id||'';
   const casaNome=casaId?'':String(item.casaRaw||item.parsed?.sides?.casa?.clubName||'').trim();
@@ -6591,12 +6682,8 @@ function resolveBatchGamePrefill(item,queue){
   }
 
   let campId=matchedFuture?.campeonato_id||baseCampId||'';
-  if(!campId&&homeClub&&awayClub){
-    const homeObj=get('clubes',casaId), awayObj=get('clubes',foraId);
-    if(homeObj?.pais&&awayObj?.pais&&normalizeText(homeObj.pais)===normalizeText(awayObj.pais)){
-      const sameCountryCamps=(data.campeonatos||[]).filter(c=>normalizeText(c.pais)===normalizeText(homeObj.pais));
-      if(sameCountryCamps.length===1)campId=sameCountryCamps[0].id;
-    }
+  if(!campId&&(homeClub||awayClub)){
+    campId=inferCampForClubs(casaId,foraId,{rodadaRaw:item.rodadaRaw});
   }
   const rodadaFromPaste=item.rodadaRaw?matchPastedRoundToCamp(item.rodadaRaw,campId,item.data):'';
   const explicitRodada=matchedFuture?.rodada||rodadaFromPaste||'';
@@ -6722,9 +6809,30 @@ function renderGameBatchProgress(container,q,{onJump,onEditSaved,onEditLast,onPr
   container.querySelector('[data-batch-discard]')?.addEventListener('click',onDiscard);
   container.querySelector('[data-batch-clear]')?.addEventListener('click',onClear);
 }
+function inferBatchDefaultCampId(games,defaultCampId=''){
+  if(!games?.length)return defaultCampId||'';
+  const sample=games.slice(0,30);
+  const votes=new Map();
+  let defaultHits=0, otherHits=0;
+  for(const g of sample){
+    const probe=resolveBatchGamePrefill(g,{lastCampId:defaultCampId||'',lastRodada:'',clubAliases:{},stadiumAliases:{}});
+    if(probe.campeonato_id){
+      votes.set(probe.campeonato_id,(votes.get(probe.campeonato_id)||0)+1);
+      if(probe.campeonato_id===defaultCampId)defaultHits++;
+      else otherHits++;
+    }
+  }
+  if(!votes.size)return defaultCampId||'';
+  const ranked=[...votes.entries()].sort((a,b)=>b[1]-a[1]);
+  const [topCampId,topCount]=ranked[0];
+  if(!defaultCampId)return topCampId;
+  if(topCampId!==defaultCampId&&otherHits>=defaultHits&&topCount>=1)return topCampId;
+  return defaultCampId;
+}
 function filterPendingBatchGames(games,{defaultCampId='',defaultRodada=''}={}){
+  const effectiveDefaultCampId=inferBatchDefaultCampId(games,defaultCampId);
   const probeQueue={
-    lastCampId:defaultCampId||'',
+    lastCampId:effectiveDefaultCampId||'',
     lastRodada:defaultRodada||'',
     clubAliases:{},
     stadiumAliases:readStadiumAliases()
@@ -6740,7 +6848,7 @@ function filterPendingBatchGames(games,{defaultCampId='',defaultRodada=''}={}){
       pending.push(g);
     }
   }
-  return {pending,skippedAlreadyInserted,inferredCampId:probeQueue.lastCampId};
+  return {pending,skippedAlreadyInserted,inferredCampId:effectiveDefaultCampId||probeQueue.lastCampId};
 }
 function startLineupBatch(games,{defaultCampId='',defaultRodada='',returnToTab=null,extraNote=''}={}){
   if(!games?.length)return;
@@ -6776,7 +6884,7 @@ function startLineupBatch(games,{defaultCampId='',defaultRodada='',returnToTab=n
       savedLabel:''
     })),
     index:0,
-    lastCampId:defaultCampId||inferredCampId||'',
+    lastCampId:inferredCampId||defaultCampId||'',
     lastRodada:defaultRodada||'',
     lastSavedItemId:null,
     lastSavedGameId:null,
@@ -9789,9 +9897,33 @@ function renderGameForm(){
     }
     const hasCasa=sides.casa.starters.length||sides.casa.subs.length||sides.casa.coach;
     const hasFora=sides.fora.starters.length||sides.fora.subs.length||sides.fora.coach;
+    let campObjPaste=get('campeonatos',campCombo?.hidden.value);
+    // Se o campeonato selecionado (ex.: Brasileiro) não contém um dos clubes colados,
+    // tenta inferir automaticamente o campeonato compatível (ex.: Copa Libertadores para Mirassol x LDU).
+    if(!activeEditId&&!activeFutureGameId&&(singleGame.casaRaw||sides.casa.clubName||singleGame.foraRaw||sides.fora.clubName)){
+      const curChoices=campObjPaste?matchClubOptions(campObjPaste.id):options('clubes');
+      const curHome=matchClubByPastedName(singleGame.casaRaw||sides.casa.clubName,curChoices,{camp:campObjPaste});
+      const curAway=matchClubByPastedName(singleGame.foraRaw||sides.fora.clubName,curChoices.filter(c=>c.id!==curHome?.id),{camp:campObjPaste});
+      if(!campObjPaste||!curHome||!curAway||(isPhaseLikeRoundRaw(singleGame.rodadaRaw)&&!campSupportsPhases(campObjPaste))){
+        const allClubList=options('clubes');
+        const altHome=curHome||matchClubByPastedName(singleGame.casaRaw||sides.casa.clubName,allClubList,{});
+        const altAway=curAway||matchClubByPastedName(singleGame.foraRaw||sides.fora.clubName,allClubList.filter(c=>c.id!==altHome?.id),{});
+        const mismatched=Boolean(campObjPaste&&((altHome&&!clubMatchesCampCountry(get('clubes',altHome.id),campObjPaste))||(altAway&&!clubMatchesCampCountry(get('clubes',altAway.id),campObjPaste))||(isPhaseLikeRoundRaw(singleGame.rodadaRaw)&&!campSupportsPhases(campObjPaste))));
+        if(!campObjPaste||mismatched){
+          const inferredId=inferCampForClubs(altHome?.id||'',altAway?.id||'',{rodadaRaw:singleGame.rodadaRaw});
+          if(inferredId&&inferredId!==campCombo.hidden.value){
+            const campOpt=options('campeonatos').find(o=>o.id===inferredId);
+            if(campOpt){
+              campCombo.choose(campOpt,false);
+              refreshClubSelections();
+              campObjPaste=get('campeonatos',inferredId);
+            }
+          }
+        }
+      }
+    }
     const squadOnly=isCurrentCampSquadOnly();
     const isFlexibleCamp=currentCampAllowsUnregistered();
-    const campObjPaste=get('campeonatos',campCombo?.hidden.value);
     if((hasCasa||singleGame.casaRaw)&&!homeCombo.hidden.value&&(singleGame.casaRaw||sides.casa.clubName)){
       const homeChoices=clubChoices(awayCombo.hidden.value);
       const matchedHome=matchClubByPastedName(singleGame.casaRaw||sides.casa.clubName,homeChoices,{camp:campObjPaste})||matchClubByPastedName(sides.casa.clubName,homeChoices,{camp:campObjPaste});
