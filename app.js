@@ -3224,6 +3224,10 @@ function parsePasteAttendance(raw){
   const n=Number(s.replace(/[.,\s]/g,''));
   return Number.isInteger(n)&&n>=0&&n<=2147483647?n:null;
 }
+function isInvalidPastedClubPlaceholder(raw){
+  const n=normalizeText(raw);
+  return !n||n==='topico do jogo'||n==='match thread'||n==='jogo'||n==='partida';
+}
 function parseLineupMatchHeaderLine(line){
   const rawParts=line.includes('\t')
     ? line.split('\t').map(s=>s.trim())
@@ -3236,7 +3240,7 @@ function parseLineupMatchHeaderLine(line){
           : [line.trim()];
   const trimmed=rawParts.slice();
   while(trimmed.length&&!trimmed[trimmed.length-1])trimmed.pop();
-  if(trimmed.length<3||trimmed.length>5)return null;
+  if(trimmed.length<3||trimmed.length>8)return null;
   const h0=normalizeText(trimmed[0]), h1=normalizeText(trimmed[1]), h2=normalizeText(trimmed[2]);
   if(/^(data|date)$/.test(h0)&&/^(casa|mandante|home|time casa|clube casa)$/.test(h1)&&/^(fora|visitante|away|time fora|clube fora)$/.test(h2)){
     return {isColumnHeader:true};
@@ -3244,7 +3248,7 @@ function parseLineupMatchHeaderLine(line){
   if(rawParts.length>=4&&parseLineupSideToken(rawParts[1])&&(parseLineupRoleToken(rawParts[3])||parseLineupEventRoleToken(rawParts[3])||parseLineupEventRoleToken(rawParts[2])))return null;
   const isoDate=parsePasteDate(trimmed[0]);
   if(!isoDate||!trimmed[1]||!trimmed[2])return null;
-  let estadioRaw='', publico=null;
+  let estadioRaw='', publico=null, rodadaRaw='';
   if(trimmed.length===4){
     const att=parsePasteAttendance(trimmed[3]);
     if(att!==null)publico=att;
@@ -3252,8 +3256,15 @@ function parseLineupMatchHeaderLine(line){
   }else if(trimmed.length===5){
     estadioRaw=isEmptyPasteToken(trimmed[3])?'':trimmed[3];
     publico=parsePasteAttendance(trimmed[4]);
+    if(publico===null&&!isEmptyPasteToken(trimmed[4])&&!/^portoes?\s*fechados?$/i.test(normalizeText(trimmed[4]))){
+      rodadaRaw=trimmed[4];
+    }
+  }else if(trimmed.length>=6){
+    estadioRaw=isEmptyPasteToken(trimmed[3])?'':trimmed[3];
+    publico=parsePasteAttendance(trimmed[4]);
+    rodadaRaw=isEmptyPasteToken(trimmed[5])?'':trimmed[5];
   }
-  return {data:isoDate,casaRaw:trimmed[1],foraRaw:trimmed[2],estadioRaw,publico};
+  return {data:isoDate,casaRaw:trimmed[1],foraRaw:trimmed[2],estadioRaw,publico,rodadaRaw};
 }
 function parseMultiGameLineupPaste(raw){
   const lines=splitPlayerPasteLines(raw);
@@ -3265,7 +3276,7 @@ function parseMultiGameLineupPaste(raw){
     if(header?.isColumnHeader)continue;
     if(header){
       if(current)blocks.push(current);
-      current={data:header.data,casaRaw:header.casaRaw,foraRaw:header.foraRaw,estadioRaw:header.estadioRaw||'',publico:header.publico??null,lines:[]};
+      current={data:header.data,casaRaw:header.casaRaw,foraRaw:header.foraRaw,estadioRaw:header.estadioRaw||'',publico:header.publico??null,rodadaRaw:header.rodadaRaw||'',lines:[]};
       continue;
     }
     if(current)current.lines.push(line);
@@ -3283,6 +3294,7 @@ function parseMultiGameLineupPaste(raw){
         foraRaw:parsed.sides.fora.clubName||'',
         estadioRaw:'',
         publico:null,
+        rodadaRaw:'',
         parsed
       }]:[],
       emptyHeaders:0,
@@ -3298,12 +3310,15 @@ function parseMultiGameLineupPaste(raw){
       emptyHeaders++;
       continue;
     }
+    const casaHeader=isInvalidPastedClubPlaceholder(b.casaRaw)?'':b.casaRaw;
+    const foraHeader=isInvalidPastedClubPlaceholder(b.foraRaw)?'':b.foraRaw;
     games.push({
       data:b.data,
-      casaRaw:b.casaRaw||parsed.sides.casa.clubName||'',
-      foraRaw:b.foraRaw||parsed.sides.fora.clubName||'',
+      casaRaw:casaHeader||parsed.sides.casa.clubName||'',
+      foraRaw:foraHeader||parsed.sides.fora.clubName||'',
       estadioRaw:b.estadioRaw||'',
       publico:b.publico??null,
+      rodadaRaw:b.rodadaRaw||'',
       parsed
     });
   }
@@ -6376,6 +6391,108 @@ function matchBatchClubName(rawNames,preferredPool,allPool,aliases,opts={}){
   }
   return null;
 }
+function isoDateDiffDays(a,b){
+  if(!a||!b)return Infinity;
+  const ta=Date.parse(`${String(a).slice(0,10)}T00:00:00Z`);
+  const tb=Date.parse(`${String(b).slice(0,10)}T00:00:00Z`);
+  if(!Number.isFinite(ta)||!Number.isFinite(tb))return Infinity;
+  return Math.abs(ta-tb)/86400000;
+}
+function samePastedClubName(a,b){
+  const ka=normalizePlayerKey(a), kb=normalizePlayerKey(b);
+  if(!ka||!kb)return false;
+  if(ka===kb)return true;
+  const ha=extractClubCountryHint(a), hb=extractClubCountryHint(b);
+  if(ha&&hb&&ha!==hb)return false;
+  const ca=clubCoreTokens(a), cb=clubCoreTokens(b);
+  const csa=ca.join(' '), csb=cb.join(' ');
+  if(csa&&csb&&csa===csb)return true;
+  if(ca.length&&cb.length){
+    const aInB=ca.every(t=>kb.split(' ').includes(t))&&ca.some(t=>t.length>=4);
+    const bInA=cb.every(t=>ka.split(' ').includes(t))&&cb.some(t=>t.length>=4);
+    if(aInB||bInA)return true;
+  }
+  return false;
+}
+function matchPastedRoundToCamp(rodadaRaw,campId='',isoDate=''){
+  const raw=String(rodadaRaw??'').trim();
+  if(!raw)return '';
+  const stripped=raw
+    .replace(/\s*[-–—]\s*jogos?\s+de\s+(?:ida|volta)\b.*$/i,'')
+    .replace(/\s*\((?:jogo\s+de\s+)?(?:ida|volta)\)\s*$/i,'')
+    .replace(/\s+-\s*(?:ida|volta)\s*$/i,'')
+    .trim();
+  const base=stripped||raw;
+  const normBase=normalizeText(base);
+  const normRaw=normalizeText(raw);
+
+  const configuredPhases=campId?(getChampionshipPhaseRule(campId,isoDate)?.fases||[]):[];
+  const existingRounds=[];
+  if(campId){
+    const seen=new Set(configuredPhases.map(roundKey));
+    for(const j of [...(data.jogos||[]),...(data.jogos_futuros||[])]){
+      if(j.campeonato_id!==campId||!j.rodada)continue;
+      const rk=roundKey(j.rodada);
+      if(rk&&!seen.has(rk)){seen.add(rk);existingRounds.push(String(j.rodada).trim())}
+    }
+  }
+  const pools=[configuredPhases,existingRounds];
+  const findByKeys=keys=>{
+    const keyList=[...new Set(keys.map(roundKey).filter(Boolean))];
+    if(!keyList.length)return '';
+    for(const pool of pools){
+      for(const k of keyList){
+        const hit=pool.find(p=>roundKey(p)===k);
+        if(hit)return String(hit).trim();
+      }
+    }
+    return '';
+  };
+
+  // 1. Correspondência exata com fase/rodada configurada ou já usada no campeonato
+  const direct=findByKeys([raw,base]);
+  if(direct)return direct;
+
+  // 2. Rodada numerada explícita ("15ª rodada", "Rodada 15", "Jornada 15")
+  const mRound=normBase.match(/^(\d+)\s*[aªoº.]?\s*(?:rodada|jornada)\b/)||normBase.match(/^(?:rodada|jornada|round|matchday)\s*(\d+)\b/);
+  if(mRound){
+    const num=String(Number(mRound[1]));
+    return findByKeys([num,base])||num;
+  }
+
+  // 3. Grupo ("Grupo A", "Grupo B", ...)
+  const mGroup=normBase.match(/^grupo\s+([a-z0-9]+)\b/i);
+  if(mGroup){
+    const g=mGroup[1].toUpperCase();
+    return findByKeys([`Grupo ${g}`,g])||`Grupo ${g}`;
+  }
+
+  // 4. Eliminatória / fase preliminar numerada ("1ª eliminatória", "2ª eliminatória", "3ª eliminatória", "Fase 1")
+  const mElim=normBase.match(/^(\d+)\s*[aªoº.]?\s*(?:eliminatoria|fase(?:\s+preliminar|\s+previa)?|pre[\s-]*libertadores|rodada\s+preliminar)\b/)||normBase.match(/^fase\s+(\d+)\b/);
+  if(mElim){
+    const num=String(Number(mElim[1]));
+    const elimHit=findByKeys([base,`Fase ${num}`,`${num}ª fase`,`${num}ª eliminatória`,num]);
+    if(elimHit)return elimHit;
+  }
+
+  // 5. Fases de mata-mata comuns (Oitavas, Quartas, Semifinal, Final, Playoff)
+  const phaseAliases=[
+    [/\boitavas\b|^1\/8\b/,['Oitavas de final','Oitavas','1/8']],
+    [/\bquartas\b|^1\/4\b/,['Quartas de final','Quartas','1/4']],
+    [/\bsemi[\s-]*fina(?:l|is)\b|^1\/2\b/,['Semifinal','Semifinais','Semi-final','1/2']],
+    [/^final\b/,['Final']],
+    [/\bplay[\s-]*offs?\b/,['Playoff','Playoffs','Play-off']]
+  ];
+  for(const [rx,aliases] of phaseAliases){
+    if(rx.test(normBase)||rx.test(normRaw)){
+      const hit=findByKeys(aliases);
+      if(hit)return hit;
+      return aliases[0];
+    }
+  }
+
+  return base;
+}
 function resolveBatchGamePrefill(item,queue){
   const pins=readPins();
   const baseCampId=queue?.lastCampId||pins.campeonato_id||'';
@@ -6422,7 +6539,9 @@ function resolveBatchGamePrefill(item,queue){
       if(sameCountryCamps.length===1)campId=sameCountryCamps[0].id;
     }
   }
-  const rodada=matchedFuture?.rodada||queue?.lastRodada||pins.rodada||'';
+  const rodadaFromPaste=item.rodadaRaw?matchPastedRoundToCamp(item.rodadaRaw,campId,item.data):'';
+  const explicitRodada=matchedFuture?.rodada||rodadaFromPaste||'';
+  const rodada=explicitRodada||queue?.lastRodada||pins.rodada||'';
 
   // Verifica se o confronto já existe em Jogos Realizados (com ou sem escalação)
   let existingGame=null, duplicateGame=null;
@@ -6430,7 +6549,12 @@ function resolveBatchGamePrefill(item,queue){
   const hasMatchup=Boolean((casaId||casaNome)&&(foraId||foraNome)&&(squadOnlyCamp||casaId||foraId));
   if(hasMatchup&&item.data){
     const filled=gamesWithLineupSet();
-    const sameSide=(gId,gName,tId,tName)=>tId?gId===tId:(!gId&&normalizePlayerKey(gName)===normalizePlayerKey(tName));
+    const sameSide=(gId,gName,tId,tName)=>{
+      if(gId&&tId)return gId===tId;
+      const gn=gId?name('clubes',gId):gName;
+      const tn=tId?name('clubes',tId):tName;
+      return samePastedClubName(gn,tn);
+    };
     let found=(data.jogos||[]).find(j=>
       (!campId||j.campeonato_id===campId)
       &&j.data===item.data
@@ -6440,14 +6564,14 @@ function resolveBatchGamePrefill(item,queue){
     if(!found&&campId){
       const campObj=get('campeonatos',campId);
       const seasonKey=canonicalSeasonKey(seasonOf(item.data,campObj));
-      const isMisto=campObj?.formato==='misto';
-      const rKey=roundKey(rodada);
+      const supportsPhases=campSupportsPhases(campObj);
+      const explicitRKey=roundKey(explicitRodada);
       found=(data.jogos||[]).find(j=>
         j.campeonato_id===campId
         &&canonicalSeasonKey(gameSeason(j))===seasonKey
         &&sameSide(j.casa_id,j.casa_nome,casaId,casaNome)
         &&sameSide(j.fora_id,j.fora_nome,foraId,foraNome)
-        &&(!isMisto||!rKey||roundKey(j.rodada)===rKey)
+        &&(!supportsPhases||isoDateDiffDays(j.data,item.data)<=3||(explicitRKey&&roundKey(j.rodada)===explicitRKey))
       );
     }
     if(found){
@@ -6470,6 +6594,7 @@ function resolveBatchGamePrefill(item,queue){
     data:item.data||'',
     campeonato_id:campId,
     rodada,
+    rodadaRaw:item.rodadaRaw||'',
     casa_id:casaId,
     fora_id:foraId,
     casa_nome:casaNome,
@@ -6563,9 +6688,10 @@ function startLineupBatch(games,{defaultCampId='',defaultRodada='',returnToTab=n
   const {pending,skippedAlreadyInserted,inferredCampId}=filterPendingBatchGames(games,{defaultCampId,defaultRodada});
   const skippedCount=skippedAlreadyInserted.length;
   if(!pending.length){
-    const msg=games.length===1
+    const baseMsg=games.length===1
       ?'O jogo colado já foi inserido. Nenhum jogo pendente para exibir.'
       :`Todos os ${games.length} jogos colados já foram inseridos. Nenhum jogo pendente para exibir.`;
+    const msg=extraNote?`${baseMsg} ${extraNote}`:baseMsg;
     notify(msg);
     const statusEl=content.querySelector('[data-lineup-status]');
     if(statusEl){
@@ -6584,6 +6710,7 @@ function startLineupBatch(games,{defaultCampId='',defaultRodada='',returnToTab=n
       foraRaw:g.foraRaw||'',
       estadioRaw:g.estadioRaw||'',
       publico:g.publico??null,
+      rodadaRaw:g.rodadaRaw||'',
       parsed:g.parsed,
       status:'pending',
       savedGameId:null,
@@ -9148,6 +9275,16 @@ function renderGameForm(){
   };
   function refreshClubSelections(){
     syncPhasesDatalist();
+    if(isBatchMode&&activeBatchItem?.rodadaRaw){
+      const rodadaInput=f.elements.namedItem('rodada');
+      const curCampId=campCombo?.hidden.value||'';
+      const resolvedRound=matchPastedRoundToCamp(activeBatchItem.rodadaRaw,curCampId,f.elements.namedItem('data')?.value||activeBatchItem.data);
+      const curVal=(rodadaInput?.value||'').trim();
+      const rawFallback=matchPastedRoundToCamp(activeBatchItem.rodadaRaw,'',activeBatchItem.data);
+      if(rodadaInput&&resolvedRound&&(!curVal||curVal===rawFallback||curVal===activeBatchItem.rodadaRaw)){
+        rodadaInput.value=resolvedRound;
+      }
+    }
     const oldHome=homeCombo.hidden.value, oldAway=awayCombo.hidden.value;
     if(automaticAway){awayCombo.clear(false);automaticAway=false;}
     homeCombo.validateSelection();awayCombo.validateSelection();
@@ -9375,13 +9512,13 @@ function renderGameForm(){
     });
     if(currentPasteMode==='batch'){
       if(lineupTitleEl)lineupTitleEl.textContent='Colar escalações de todos os jogos';
-      if(lineupDescEl)lineupDescEl.innerHTML='Cole várias partidas de uma vez, começando cada jogo com <strong>Data · Casa · Fora · Estádio · Público</strong> seguido das linhas da escalação — e, opcionalmente, linhas de <strong>Gol / Gol contra / Assistência</strong> para preencher placar, autores e assistentes automaticamente.';
+      if(lineupDescEl)lineupDescEl.innerHTML='Cole várias partidas de uma vez, começando cada jogo com <strong>Data · Casa · Fora · Estádio · Público · Fase (opcional)</strong> seguido das linhas da escalação — e, opcionalmente, linhas de <strong>Gol / Gol contra / Assistência</strong> para preencher placar, autores e assistentes automaticamente.';
       lineupPasteEl.rows=6;
       lineupPasteEl.placeholder='21/03/2026\tSão Paulo FC\tSE Palmeiras\tMorumBIS\t54.210\nSão Paulo FC\tCasa\t4-3-1-2\tTitular\t23\tRafael\tNão\thttps://...\n...\n22/03/2026\tSC Corinthians\tCR Flamengo\tNeo Química Arena\t41.896\nSC Corinthians\tCasa\t4-3-1-2\tTitular\t1\tHugo Souza\tNão\thttps://...';
       lineupProcessBtn.textContent='Iniciar sequência de jogos';
     }else{
       if(lineupTitleEl)lineupTitleEl.textContent='Colar escalação da partida';
-      if(lineupDescEl)lineupDescEl.innerHTML='Cole as linhas com clube, lado (Casa/Fora), formação, função (Titular, Reserva, Técnico), camisa, nome e substituição. Aceita também linhas opcionais de <strong>Gol / Gol contra / Assistência</strong> (preenchendo placar e autores automaticamente) e cabeçalho <strong>Data · Casa · Fora · Estádio · Público</strong> (vários jogos iniciam a sequência).';
+      if(lineupDescEl)lineupDescEl.innerHTML='Cole as linhas com clube, lado (Casa/Fora), formação, função (Titular, Reserva, Técnico), camisa, nome e substituição. Aceita também linhas opcionais de <strong>Gol / Gol contra / Assistência</strong> (preenchendo placar e autores automaticamente) e cabeçalho <strong>Data · Casa · Fora · Estádio · Público · Fase (opcional)</strong> (vários jogos iniciam a sequência).';
       lineupPasteEl.rows=4;
       lineupPasteEl.placeholder='Cole as linhas da escalação aqui (uma por linha)\nEx.: 21/03/2026\tSão Paulo FC\tSE Palmeiras\tMorumBIS\t54.210\nSão Paulo FC\tCasa\t4-3-1-2\tTitular\t23\tRafael\tNão\thttps://...';
       lineupProcessBtn.textContent='Processar escalação';
@@ -9543,7 +9680,7 @@ function renderGameForm(){
     }
     if(!edit&&!isBatchMode&&(multi.games.length>=2||(currentPasteMode==='batch'&&multi.games.length>=1))){
       const defaultCampId=campCombo.hidden.value||pins.campeonato_id||'';
-      const defaultRodada=f.elements.namedItem('rodada').value.trim()||pins.rodada||'';
+      const defaultRodada=activeFutureGameId?(pins.rodada||''):(f.elements.namedItem('rodada').value.trim()||pins.rodada||'');
       const notes=[];
       if(multi.emptyHeaders)notes.push(`${multi.emptyHeaders} cabeçalho(s) sem escalação ignorado(s).`);
       if(multi.orphanLines.length)notes.push(`${multi.orphanLines.length} linha(s) antes do primeiro jogo ignorada(s).`);
@@ -9561,6 +9698,13 @@ function renderGameForm(){
       if(dateInput&&dateInput.value!==singleGame.data){
         dateInput.value=singleGame.data;
         refreshClubSelections();
+      }
+    }
+    if(singleGame.rodadaRaw&&(!usePins||!pins.rodada)){
+      const rodadaInput=f.elements.namedItem('rodada');
+      const resolvedRound=matchPastedRoundToCamp(singleGame.rodadaRaw,campCombo.hidden.value,singleGame.data||f.elements.namedItem('data')?.value||'');
+      if(rodadaInput&&resolvedRound&&!rodadaInput.value.trim()){
+        rodadaInput.value=resolvedRound;
       }
     }
     if(singleGame.publico!=null){
