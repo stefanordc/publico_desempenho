@@ -6586,9 +6586,11 @@ function resolveBatchGamePrefill(item,queue){
     queue?.clubAliases,
     {camp:campObjBase}
   );
-  // Se o campeonato base (ex.: "Brasileiro" fixado) não contém um dos clubes ou não aceita fase de mata-mata,
+  // Se o campeonato base (ex.: "Brasileiro" fixado) não contém um dos clubes (país incompatível),
   // tenta identificar o clube no cadastro geral e reajustar o campeonato (ex.: Mirassol x LDU -> Copa Libertadores).
-  if(campObjBase&&(!homeClub||!awayClub||(isPhaseLikeRoundRaw(item.rodadaRaw)&&!campSupportsPhases(campObjBase)))){
+  // Se o usuário fixou o campeonato e os clubes são compatíveis, mantém sempre o campeonato informado.
+  const campIsPinned=Boolean(pins.campeonato_id&&pins.campeonato_id===baseCampId);
+  if(campObjBase&&(!homeClub||!awayClub||(!campIsPinned&&isPhaseLikeRoundRaw(item.rodadaRaw)&&!campSupportsPhases(campObjBase)))){
     const altHome=homeClub||matchBatchClubName([item.casaRaw,item.parsed?.sides?.casa?.clubName],allClubs,allClubs,queue?.clubAliases,{});
     const altAway=awayClub||matchBatchClubName(
       [item.foraRaw,item.parsed?.sides?.fora?.clubName],
@@ -6599,7 +6601,7 @@ function resolveBatchGamePrefill(item,queue){
     );
     const homeMismatch=Boolean(altHome&&!clubMatchesCampCountry(get('clubes',altHome.id),campObjBase));
     const awayMismatch=Boolean(altAway&&!clubMatchesCampCountry(get('clubes',altAway.id),campObjBase));
-    const phaseMismatch=Boolean(isPhaseLikeRoundRaw(item.rodadaRaw)&&!campSupportsPhases(campObjBase));
+    const phaseMismatch=Boolean(!campIsPinned&&isPhaseLikeRoundRaw(item.rodadaRaw)&&!campSupportsPhases(campObjBase));
     if(homeMismatch||awayMismatch||phaseMismatch){
       let nextCampId='';
       const altHomeKey=gameSideKey({casa_id:altHome?.id||null,casa_nome:altHome?'':String(item.casaRaw||item.parsed?.sides?.casa?.clubName||'').trim()},'casa');
@@ -6659,8 +6661,7 @@ function resolveBatchGamePrefill(item,queue){
   const foraKey=gameSideKey({fora_id:foraId||null,fora_nome:foraNome},'fora');
   if(casaKey&&foraKey){
     const futureCands=(data.jogos_futuros||[]).filter(jf=>gameSideKey(jf,'casa')===casaKey&&gameSideKey(jf,'fora')===foraKey);
-    const campFiltered=baseCampId?futureCands.filter(jf=>jf.campeonato_id===baseCampId):futureCands;
-    const pool=campFiltered.length?campFiltered:futureCands;
+    const pool=baseCampId?futureCands.filter(jf=>jf.campeonato_id===baseCampId):futureCands;
     const seasonFiltered=item.data
       ? pool.filter(jf=>{
           const c=get('campeonatos',jf.campeonato_id);
@@ -7767,7 +7768,7 @@ function renderGameForm(){
 
   const form=document.createElement('form');
   form.noValidate=true;
-  const usePins=!activeEditId&&!activeFutureGameId&&!isBatchMode;
+  const usePins=!activeEditId;
   const othersLeftInBatch=isBatchMode?activeBatch.items.filter((it,idx)=>idx!==activeBatch.index&&it.status!=='saved').length:0;
   const submitLabel=isBatchMode
     ?(othersLeftInBatch>0?'Salvar e próximo jogo':'Salvar e concluir')
@@ -9512,26 +9513,35 @@ function renderGameForm(){
     preview();
     checkPositionConflictsUI();
   }
-  const campCombo=bindCombo(form,'campeonato_id',options('campeonatos'),refreshClubSelections,false,{onClear:refreshClubSelections});
+  const campCombo=bindCombo(form,'campeonato_id',options('campeonatos'),()=>{
+    if(isBatchMode&&campCombo.hidden.value)activeBatch.lastCampId=campCombo.hidden.value;
+    refreshClubSelections();
+  },false,{onClear:refreshClubSelections});
   if(usePins){
     for(const key of ['data','campeonato_id','rodada']){
       const button=form.querySelector(`[data-pin="${key}"]`), input=key==='campeonato_id'?campCombo.input:f.elements.namedItem(key);
+      if(!button||!input)continue;
       const refresh=()=>{
-        const fixed=Boolean(pins[key]);
-        input.readOnly=fixed;
-        if(fixed)input.tabIndex=-1;else input.removeAttribute('tabindex');
-        button.setAttribute('aria-pressed',String(fixed));
-        button.textContent=fixed?'Fixado · soltar':'Fixar';
-        button.title=fixed?'Desafixar para alterar o campo':'Manter o valor nos próximos jogos';
-        if(fixed&&key==='campeonato_id')form.querySelector('[data-key="campeonato_id"] .combo-options').hidden=true;
+        const isCurrentPinned=Boolean(pins[key]&&(key!=='campeonato_id'||!campCombo.hidden.value||pins[key]===campCombo.hidden.value));
+        input.readOnly=isCurrentPinned;
+        if(isCurrentPinned)input.tabIndex=-1;else input.removeAttribute('tabindex');
+        button.setAttribute('aria-pressed',String(isCurrentPinned));
+        button.textContent=isCurrentPinned?'Fixado · soltar':'Fixar';
+        button.title=isCurrentPinned?'Desafixar para alterar o campo':'Manter o valor nos próximos jogos';
+        if(isCurrentPinned&&key==='campeonato_id')form.querySelector('[data-key="campeonato_id"] .combo-options').hidden=true;
       };
       button.onclick=()=>{
-        if(pins[key]){pins[key]=''}
+        const isCurrentPinned=Boolean(pins[key]&&(key!=='campeonato_id'||!campCombo.hidden.value||pins[key]===campCombo.hidden.value));
+        if(isCurrentPinned){pins[key]=''}
         else{
           const value=key==='campeonato_id'?campCombo.hidden.value:input.value.trim();
           if(!value){notify(key==='campeonato_id'?'Selecione um campeonato antes de fixar.':key==='data'?'Informe a data antes de fixar.':'Informe a rodada antes de fixar.',true);return}
           pins[key]=value;
           if(key!=='campeonato_id')input.value=value;
+          if(isBatchMode){
+            if(key==='campeonato_id')activeBatch.lastCampId=value;
+            if(key==='rodada')activeBatch.lastRodada=value;
+          }
         }
         try{storePins(pins)}catch(e){notify('Não foi possível guardar a fixação neste navegador.',true)}
         refresh();
@@ -9863,7 +9873,7 @@ function renderGameForm(){
       return;
     }
     const singleGame=multi.games[0];
-    if(singleGame.data&&(!usePins||!pins.data)){
+    if(singleGame.data){
       const dateInput=f.elements.namedItem('data');
       if(dateInput&&dateInput.value!==singleGame.data){
         dateInput.value=singleGame.data;
@@ -10156,6 +10166,8 @@ function renderGameForm(){
     if((casaId&&blocked.has(casaId))||(foraId&&blocked.has(foraId)))return fail('Um dos clubes já possui jogo cadastrado nesta rodada do campeonato.');
     const gameSeasonKey=canonicalSeasonKey(seasonOf(v.data,campObjForSubmit));
     const sameSide=(gId,gName,tId,tName)=>tId?gId===tId:(!gId&&normalizePlayerKey(gName)===normalizePlayerKey(tName));
+    const dupSameDate=(data.jogos||[]).find(j=>j.id!==activeEditId&&j.campeonato_id===v.campeonato_id&&j.data===v.data&&sameSide(j.casa_id,j.casa_nome,casaId,casaNomeUnreg)&&sameSide(j.fora_id,j.fora_nome,foraId,foraNomeUnreg));
+    if(dupSameDate)return fail(`Já existe uma partida cadastrada entre ${casaLabelSubmit} e ${foraLabelSubmit} em ${date(v.data)} no campeonato ${name('campeonatos',v.campeonato_id)} (Rodada ${dupSameDate.rodada}).`);
     if(campObjForSubmit?.formato!=='misto'){
       const dupInGames=(data.jogos||[]).find(j=>j.id!==activeEditId&&j.campeonato_id===v.campeonato_id&&canonicalSeasonKey(gameSeason(j))===gameSeasonKey&&sameSide(j.casa_id,j.casa_nome,casaId,casaNomeUnreg)&&sameSide(j.fora_id,j.fora_nome,foraId,foraNomeUnreg));
       if(dupInGames)return fail(`Já existe uma partida cadastrada entre ${casaLabelSubmit} (mandante) e ${foraLabelSubmit} (visitante) em ${name('campeonatos',v.campeonato_id)} na temporada ${gameSeasonKey} (Rodada ${dupInGames.rodada}). Repetição só é permitida em campeonatos mistos.`);
