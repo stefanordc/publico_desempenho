@@ -3101,10 +3101,20 @@ function extractClubCountryHint(rawName){
   return '';
 }
 const CLUB_NOISE_TOKENS=new Set(['fc','cf','cd','ud','rcd','ca','sd','rc','sc','ac','as','ss','us','sv','tsg','vfl','vfb','rb','de','da','do','del','la','el','los','las','a','o','club','clube','futebol','futbol','football','balompie']);
+const CLUB_GENERIC_TOKENS=new Set(['atletico','athletic','deportivo','deportes','sportivo','sporting','esporte','sport','sociedad','asociacion','associacao','club','clube']);
+const CLUB_ACRONYM_STOP=new Set(['de','da','do','dos','das','del','la','el','los','las','y','e','of','the']);
+function stripClubCountryCodeSuffix(nameStr){
+  return String(nameStr??'').replace(/\/([A-Za-z]{2,4})\s*$/,(m,code)=>COUNTRY_HINT_MAP[normalizeText(code)]?'':m);
+}
 function clubCoreTokens(nameStr){
-  const all=normalizePlayerKey(nameStr).split(' ').filter(Boolean);
+  const all=normalizePlayerKey(stripClubCountryCodeSuffix(nameStr)).split(' ').filter(Boolean);
   const core=all.filter(t=>!CLUB_NOISE_TOKENS.has(t));
   return core.length?core:all;
+}
+function clubAcronym(nameStr){
+  const toks=normalizePlayerKey(stripClubCountryCodeSuffix(nameStr)).split(' ').filter(t=>t&&!CLUB_ACRONYM_STOP.has(t));
+  if(toks.length<2||toks.length>6)return '';
+  return toks.map(t=>t[0]).join('');
 }
 function matchClubByPastedName(clubName,clubList,opts={}){
   const key=normalizePlayerKey(clubName);
@@ -3136,7 +3146,7 @@ function matchClubByPastedName(clubName,clubList,opts={}){
   const fullTarget=key.split(' ').filter(Boolean);
   const scored=[];
   for(const c of pool){
-    const ck=normalizePlayerKey(c.label);
+    const ck=normalizePlayerKey(stripClubCountryCodeSuffix(c.label));
     const candCore=clubCoreTokens(c.label);
     const candFull=ck.split(' ').filter(Boolean);
     const seqMatch=ck.length>=3&&(hasTokenSequence(key,ck)||hasTokenSequence(ck,key));
@@ -3144,23 +3154,37 @@ function matchClubByPastedName(clubName,clubList,opts={}){
     const bInA=targetCore.length>0&&targetCore.every(t=>candFull.includes(t))&&targetCore.some(t=>t.length>=4);
     if(seqMatch||aInB||bInA){
       const overlap=candCore.filter(t=>targetCore.includes(t)).length;
+      const distinctiveOverlap=candCore.filter(t=>targetCore.includes(t)&&!CLUB_GENERIC_TOKENS.has(t)).length;
       const extraDiff=Math.abs(candCore.length-targetCore.length);
       const candPais=normalizeText((get('clubes',c.id)||c)?.pais||'');
       const hintMatch=hintCountry&&candPais===hintCountry?1:0;
-      scored.push({c,hintMatch,overlap,exactAllCand:aInB?1:0,seq:seqMatch?1:0,extraDiff});
+      scored.push({c,hintMatch,distinctiveOverlap,overlap,exactAllCand:aInB?1:0,seq:seqMatch?1:0,extraDiff});
     }
   }
   if(scored.length){
-    scored.sort((a,b)=>b.hintMatch-a.hintMatch||b.overlap-a.overlap||b.exactAllCand-a.exactAllCand||a.extraDiff-b.extraDiff||b.seq-a.seq);
+    scored.sort((a,b)=>b.hintMatch-a.hintMatch||b.distinctiveOverlap-a.distinctiveOverlap||b.overlap-a.overlap||b.exactAllCand-a.exactAllCand||a.extraDiff-b.extraDiff||b.seq-a.seq);
     const best=scored[0];
-    const tied=scored.filter(x=>x.hintMatch===best.hintMatch&&x.overlap===best.overlap&&x.exactAllCand===best.exactAllCand&&x.extraDiff===best.extraDiff).map(x=>x.c);
+    const tied=scored.filter(x=>x.hintMatch===best.hintMatch&&x.distinctiveOverlap===best.distinctiveOverlap&&x.overlap===best.overlap&&x.exactAllCand===best.exactAllCand&&x.extraDiff===best.extraDiff).map(x=>x.c);
     return disambiguate(tied);
   }
   const loose=pool.filter(c=>{
-    const ck=normalizePlayerKey(c.label);
+    const ck=normalizePlayerKey(stripClubCountryCodeSuffix(c.label));
     return ck.length>=4&&(key.includes(ck)||ck.includes(key));
   });
-  return disambiguate(loose);
+  const looseMatch=disambiguate(loose);
+  if(looseMatch)return looseMatch;
+  const targetAcr=clubAcronym(clubName);
+  if(targetAcr.length>=3){
+    const acrMatches=pool.filter(c=>normalizePlayerKey(stripClubCountryCodeSuffix(c.label))===targetAcr);
+    const hit=disambiguate(acrMatches);
+    if(hit)return hit;
+  }
+  if(key.length>=3&&key.length<=5&&/^[a-z]+$/.test(key)){
+    const revAcrMatches=pool.filter(c=>clubAcronym(c.label)===key);
+    const hit=disambiguate(revAcrMatches);
+    if(hit)return hit;
+  }
+  return null;
 }
 const STADIUM_NOISE_TOKENS=new Set(['estadio','arena','municipal','estadual','nacional','olimpico','olympico','stadium','stadion','stade','stadio','campo','parque','complexo','esportivo','desportivo','jornalista','governador','presidente','prefeito','de','da','do','dos','das','del','la','el','the','of','fc','sc']);
 function stadiumCoreTokens(nameStr){
@@ -5615,6 +5639,7 @@ async function syncChampionshipPhaseRulesInDb(campId,rules,wasEdit){
 const ROUND_PHASE_ORDER=['fase 1','fase 2','fase 3','fase 4','fase 5','playoff','1/32','oitavas de final','quartas de final','semifinal','final'];
 function roundKey(rodada){const key=normalizeText(rodada);return /^\d+$/.test(key)?String(Number(key)):key}
 function buildRoundRanker(campId='',season=''){
+  const camp=campId?get('campeonatos',campId):null;
   const rule=campId?getChampionshipPhaseRule(campId,season):null;
   const customMap=new Map();
   if(rule?.fases?.length){
@@ -5623,7 +5648,30 @@ function buildRoundRanker(campId='',season=''){
       if(k&&!customMap.has(k))customMap.set(k,i);
     });
   }
+  const phaseMode=campSupportsPhases(camp);
+  const phaseTierRank=key=>{
+    const mNum=key.match(/^(\d+)$/)||key.match(/^fase\s+(\d+)$/)||key.match(/^(\d+)\s*[aªoº.]?\s*(?:fase|eliminatoria)\b/);
+    if(mNum)return [0,Number(mNum[1])];
+    if(key==='fase de grupos'||key==='grupos')return [1,0];
+    const mGrp=key.match(/^(?:grupo\s+)?([a-z])$/);
+    if(mGrp)return [1,1+mGrp[1].charCodeAt(0)];
+    if(/^play[\s-]*offs?$/.test(key))return [2,0];
+    if(key==='1/32'||key==='32 avos')return [3,0];
+    if(key==='1/16'||key==='16 avos')return [3,1];
+    if(key==='oitavas de final'||key==='oitavas'||key==='of'||key==='1/8')return [3,2];
+    if(key==='quartas de final'||key==='quartas'||key==='qf'||key==='1/4')return [3,3];
+    if(key==='semifinal'||key==='semifinais'||key==='semi-final'||key==='sf'||key==='1/2')return [3,4];
+    if(key==='terceiro lugar'||key==='3o lugar'||key==='3 lugar')return [3,5];
+    if(key==='final')return [3,6];
+    return null;
+  };
   return key=>{
+    if(phaseMode){
+      const pt=phaseTierRank(key);
+      if(pt)return pt;
+      if(customMap.has(key))return [1,customMap.get(key)];
+      return [2,50];
+    }
     if(customMap.has(key))return [-1,customMap.get(key)];
     if(/^\d+$/.test(key))return [2,Number(key)];
     if(ROUND_PHASE_ORDER.includes(key))return [0,ROUND_PHASE_ORDER.indexOf(key)];
@@ -5795,6 +5843,7 @@ function matchFutureClub(rawName,clubOptions,camp=null){
   return matchClubByPastedName(rawName,clubOptions,{camp});
 }
 function resolveLastLineupRound(filledSet=null){
+  if(filter.camp&&campSupportsPhases(get('campeonatos',filter.camp)))return '';
   const filled=filledSet||gamesWithLineupSet();
   const withLineup=realizedGames(filled).filter(j=>
     filled.has(j.id)
@@ -6528,7 +6577,17 @@ function resolveBatchGamePrefill(item,queue){
         })
       : pool;
     const finalPool=seasonFiltered.length?seasonFiltered:pool;
-    if(finalPool.length===1)matchedFuture=finalPool[0];
+    if(finalPool.length===1){
+      matchedFuture=finalPool[0];
+    }else if(finalPool.length>1&&item.rodadaRaw){
+      const hintCampId=baseCampId||finalPool[0]?.campeonato_id||'';
+      const hintRound=matchPastedRoundToCamp(item.rodadaRaw,hintCampId,item.data);
+      const hintKey=roundKey(hintRound);
+      if(hintKey){
+        const byRound=finalPool.filter(jf=>roundKey(jf.rodada)===hintKey);
+        if(byRound.length===1)matchedFuture=byRound[0];
+      }
+    }
   }
 
   let campId=matchedFuture?.campeonato_id||baseCampId||'';
@@ -6892,12 +6951,15 @@ function renderRealizedGamesTab(filled){
   filters({club:true,round:true,lineup:true,attendance:true,roundNav:true});
   const js=filtered();
   const total=js.length;
+  const totalAllRounds=filter.round
+    ? (()=>{const prevRound=filter.round;filter.round='';const n=filtered().length;filter.round=prevRound;return n})()
+    : total;
   const homeGoals=js.reduce((s,j)=>s+(Number(j.gols_casa)||0),0);
   const awayGoals=js.reduce((s,j)=>s+(Number(j.gols_fora)||0),0);
   const homeWins=js.filter(j=>Number(j.gols_casa)>Number(j.gols_fora)).length;
   const awayWins=js.filter(j=>Number(j.gols_fora)>Number(j.gols_casa)).length;
   metrics([
-    ['Jogos inseridos',fmt(total)],
+    ['Jogos inseridos',fmt(total),filter.round&&totalAllRounds!==total?{sub:`Na rodada · ${fmt(totalAllRounds)} no total`}:{}],
     ['Gols mandante',fmt(homeGoals),{sub:total?`Média: ${fmt(homeGoals/total,2)} por jogo`:'Média: —'}],
     ['Gols visitante',fmt(awayGoals),{sub:total?`Média: ${fmt(awayGoals/total,2)} por jogo`:'Média: —'}],
     ['% vitórias mandante',total?pct(homeWins*100/total):'—',{sub:total?`${fmt(homeWins)} ${homeWins===1?'vitória':'vitórias'}`:''}],
